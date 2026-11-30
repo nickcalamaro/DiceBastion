@@ -14,10 +14,12 @@ showDate: false
 <script src="/js/productCsvImport.js?v=20260831a"></script>
 <script src="/js/shopCategoryAdmin.js?v=20260817b"></script>
 <script src="/js/shopProductAdmin.js?v=20261002a"></script>
+<script src="/js/shopFeaturedAdmin.js?v=20261125a"></script>
 <script src="/js/shopPosAdmin.js?v=20261120a"></script>
 <script src="/js/eventPosAdmin.js?v=20261109a"></script>
 <script src="/js/shopFinanceAdmin.js?v=20261121a"></script>
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
+<script src="/js/shopPreInvoiceAdmin.js?v=20261127a"></script>
 <script src="/js/buybackAdmin.js?v=20261122c"></script>
 <script src="/js/richTextEditor.js"></script>
 
@@ -196,6 +198,8 @@ showDate: false
 .item-card h3 { margin-top: 0; margin-bottom: 0.5rem; color: rgb(var(--color-neutral-900)); }
 .dark .item-card h3 { color: rgb(var(--color-neutral-100)); }
 .item-actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
+.shop-featured-preview { width: 120px; height: 80px; object-fit: contain; border-radius: 6px; background: rgb(var(--color-neutral-100)); border: 1px solid rgb(var(--color-neutral-200)); }
+.dark .shop-featured-preview { background: rgb(var(--color-neutral-900)); border-color: rgb(var(--color-neutral-700)); }
 
 /* Recurring fields container */
 .recurring-container { padding: 1rem; background: rgb(var(--color-neutral-50)); border-radius: 6px; border: 1px solid rgb(var(--color-neutral-200)); }
@@ -514,6 +518,19 @@ Feature a category to pin it on the shop. Keywords help shop search. SEO fields 
 </div>
 </div>
 <div id="shop-categories-editor"><p class="admin-text-muted" style="margin:0;">Select a category to edit featured order, search keywords, and SEO.</p></div>
+</div>
+
+<div class="card card-compact admin-mb-2">
+<h2 class="admin-section-heading admin-mt-0">Featured products and categories</h2>
+<p class="admin-text-muted" style="margin: 0 0 1rem; font-size: 0.9375rem; max-width: 52rem;">
+Four cards shown at the top of the shop page, with no heading. Pick a product or a category for each card. Leave the display name or image blank to use the product name and image, or the category name and featured image.
+</p>
+<div id="shop-featured-slots"><p class="admin-text-muted" style="margin:0;">Loading featured cards…</p></div>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem;">
+<button type="button" id="shop-featured-refresh-btn" class="btn btn-secondary">Refresh</button>
+<button type="button" id="shop-featured-save-btn" class="btn btn-primary">Save featured</button>
+</div>
+<div id="shop-featured-status" class="admin-mb-1" style="display: none; padding: 0.75rem 1rem; border-radius: 6px; font-size: 0.9375rem;"></div>
 </div>
 
 <div class="card card-compact">
@@ -1309,6 +1326,22 @@ Upload a supplier invoice PDF. Mistral OCR parses line items into an editable pr
 <div id="invoice-import-log" class="admin-mb-1" style="max-height: 12rem; overflow-y: auto;"></div>
 </div>
 
+<div id="pre-invoice-card" class="card card-compact admin-mb-2">
+<h3 id="admin-section-finance-pre-invoice" class="admin-section-heading">Add products before the invoice arrives</h3>
+<p class="admin-text-muted admin-mb-1" style="max-width: 52rem;">
+No invoice yet? Add each item with its product name, EAN, stock quantity and categories. Tick <strong>Enrich</strong> on the items you want, then run <strong>Enrich selected</strong> once to research the listing (summary, description and image), exactly like the invoice import above, and edit any field yourself. Items are saved as unpriced products that stay hidden from the shop. When the invoice arrives, import it as usual: lines with the same EAN match these products and add the cost and receipt, so the stock is linked back without counting it twice.
+</p>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem; flex-wrap: wrap;">
+<button type="button" id="pre-invoice-add-row" class="btn btn-secondary">Add item</button>
+<button type="button" id="pre-invoice-enrich-selected" class="btn btn-secondary">Enrich selected</button>
+<button type="button" id="pre-invoice-save" class="btn btn-primary" disabled>Save items</button>
+<input type="file" id="pre-invoice-row-file" accept="image/*" style="display:none" aria-hidden="true">
+</div>
+<div id="pre-invoice-status" class="admin-mb-1" style="display: none; padding: 0.75rem 1rem; border-radius: 6px; font-size: 0.9375rem;"></div>
+<div id="pre-invoice-preview" class="admin-mb-1"></div>
+<div id="pre-invoice-log" class="admin-mb-1" style="max-height: 12rem; overflow-y: auto;"></div>
+</div>
+
 <h3 id="admin-section-finance-imports" class="admin-section-heading">Stock import sessions</h3>
 <p class="admin-text-muted admin-mb-1">One session is one receipt. Add a new product, or choose one already in the shop. The receipt records the cost you paid. An existing product keeps its current stock count, and sales on or after the receipt date are costed from that receipt.</p>
 <button type="button" id="finance-session-new" class="btn btn-primary admin-mb-1">New import session</button>
@@ -1657,11 +1690,11 @@ Loading cron job logs...
 <span class="ql-formats"><button class="ql-bold"></button><button class="ql-italic"></button><button class="ql-underline"></button></span>
 <span class="ql-formats"><button class="ql-list" value="bullet"></button><button class="ql-list" value="ordered"></button></span>
 <span class="ql-formats"><button class="ql-link"></button></span>
-<span class="ql-formats nl-extra-fmts"><button type="button" onclick="nlInsertDivider()" class="nl-tb-btn">Divider</button><button type="button" onclick="openNlEventPicker()" class="nl-tb-btn nl-tb-event-btn">Insert Event</button><button type="button" onclick="openNlCalendarPicker()" class="nl-tb-btn nl-tb-calendar-btn">Event Calendar</button></span>
+<span class="ql-formats nl-extra-fmts"><button type="button" onclick="nlInsertDivider()" class="nl-tb-btn">Divider</button><button type="button" onclick="nlInsertButton()" class="nl-tb-btn">Button</button><button type="button" onclick="nlInsertCopyBox()" class="nl-tb-btn">Copy Box</button><button type="button" onclick="openNlProductPicker()" class="nl-tb-btn nl-tb-product-btn">Insert Product</button><button type="button" onclick="openNlEventPicker()" class="nl-tb-btn nl-tb-event-btn">Insert Event</button><button type="button" onclick="openNlCalendarPicker()" class="nl-tb-btn nl-tb-calendar-btn">Event Calendar</button></span>
 </div>
 <div id="nl-editor"></div>
 </div>
-<small class="admin-text-small">Tip: Type # / ## / ### then Space for headings, - or * then Space for bullets. Ctrl+B bold, Ctrl+I italic.</small>
+<small class="admin-text-small">Tip: Type # / ## / ### then Space for headings, - or * then Space for bullets. Ctrl+B bold, Ctrl+I italic. The toolbar buttons add a divider, a button link, or a copy box (for promo codes readers can copy).</small>
 </div>
 </div>
 
@@ -1677,6 +1710,38 @@ Loading cron job logs...
 <div id="nl-send-result" style="display: none;"></div>
 </div>
 
+<!-- Welcome Email (sent automatically to new subscribers) -->
+<div class="card card-compact admin-mb-2" style="margin-top:1.5rem;">
+<div class="admin-flex-between admin-mb-2">
+<h3 class="admin-section-heading admin-m-0" style="font-size:1.1rem;">Welcome Email <span class="admin-text-muted" style="font-weight:400;">(sent automatically to new subscribers)</span></h3>
+<div class="checkbox-group" style="margin:0;"><input type="checkbox" id="wl-enabled" class="checkbox-input" checked><label for="wl-enabled" class="checkbox-label">Enabled</label></div>
+</div>
+<div class="form-group">
+<label class="form-label" for="wl-subject">Subject Line</label>
+<input type="text" id="wl-subject" class="form-input" placeholder="e.g. Welcome to the Dice Bastion newsletter">
+</div>
+<div class="form-group">
+<label class="form-label">Email Body</label>
+<div id="wl-quill-wrap">
+<div id="wl-toolbar">
+<span class="ql-formats"><select class="ql-header"><option selected></option><option value="1">Heading 1</option><option value="2">Heading 2</option><option value="3">Heading 3</option></select></span>
+<span class="ql-formats"><button class="ql-bold"></button><button class="ql-italic"></button><button class="ql-underline"></button></span>
+<span class="ql-formats"><button class="ql-list" value="bullet"></button><button class="ql-list" value="ordered"></button></span>
+<span class="ql-formats"><button class="ql-link"></button></span>
+<span class="ql-formats nl-extra-fmts"><button type="button" onclick="nlInsertDivider(wlQuill)" class="nl-tb-btn">Divider</button><button type="button" onclick="nlInsertButton(wlQuill)" class="nl-tb-btn">Button</button><button type="button" onclick="nlInsertCopyBox(wlQuill)" class="nl-tb-btn">Copy Box</button><button type="button" onclick="openNlProductPicker(wlQuill)" class="nl-tb-btn nl-tb-product-btn">Insert Product</button><button type="button" onclick="openNlEventPicker(wlQuill)" class="nl-tb-btn nl-tb-event-btn">Insert Event</button><button type="button" onclick="openNlCalendarPicker(wlQuill)" class="nl-tb-btn nl-tb-calendar-btn">Event Calendar</button></span>
+</div>
+<div id="wl-editor"></div>
+</div>
+<small class="admin-text-small">Same editor as the newsletter builder above: the toolbar adds a divider, a button link, a promo code box, a product card, an event card, or an event calendar.</small>
+</div>
+<div class="admin-flex" style="justify-content: flex-end; gap: 1rem; flex-wrap: wrap; align-items: center;">
+<span id="wl-status" class="nl-draft-status"></span>
+<button onclick="previewWelcome()" class="btn btn-secondary">Preview</button>
+<button onclick="sendWelcomeTest()" class="btn btn-secondary" id="wl-test-btn">Send Test</button>
+<button onclick="saveWelcome()" class="btn btn-primary" id="wl-save-btn">Save Welcome Email</button>
+</div>
+</div>
+
 <!-- Event Picker Modal -->
 <div id="nl-event-picker" class="nl-modal" style="display: none;">
 <div class="nl-modal-box">
@@ -1686,6 +1751,20 @@ Loading cron job logs...
 </div>
 <div id="nl-event-picker-list">
 <div style="text-align: center; padding: 1.5rem; color: rgb(var(--color-neutral-500));">Loading events...</div>
+</div>
+</div>
+</div>
+
+<!-- Product Picker Modal -->
+<div id="nl-product-picker" class="nl-modal" style="display: none;">
+<div class="nl-modal-box" style="max-width: 640px;">
+<div class="admin-flex-between admin-mb-2">
+<h3 class="admin-m-0">Insert Product</h3>
+<button onclick="closeNlProductPicker()" class="btn btn-secondary btn-sm">Cancel</button>
+</div>
+<input type="text" id="nl-product-search" class="form-input admin-mb-2" placeholder="Search products by name or EAN..." oninput="renderNlProductPickerList(this.value)">
+<div id="nl-product-picker-list">
+<div style="text-align: center; padding: 1.5rem; color: rgb(var(--color-neutral-500));">Loading products...</div>
 </div>
 </div>
 </div>
@@ -1996,12 +2075,41 @@ Loading cron job logs...
 .dark .nl-tb-btn { background: rgb(var(--color-neutral-800)); border-color: rgb(var(--color-neutral-600)); color: rgb(var(--color-neutral-300)); }
 .nl-tb-btn:hover { background: rgb(var(--color-neutral-100)); }
 .dark .nl-tb-btn:hover { background: rgb(var(--color-neutral-700)); }
+.nl-tb-product-btn { background: rgb(var(--color-primary-600)) !important; color: white !important; border-color: rgb(var(--color-primary-600)) !important; }
+.nl-tb-product-btn:hover { background: rgb(var(--color-primary-700)) !important; }
 .nl-tb-event-btn { background: rgb(var(--color-secondary-600)) !important; color: white !important; border-color: rgb(var(--color-secondary-600)) !important; }
 .nl-tb-event-btn:hover { background: rgb(var(--color-secondary-700)) !important; }
 .nl-tb-calendar-btn { background: #312e81 !important; color: white !important; border-color: #312e81 !important; }
 .nl-tb-calendar-btn:hover { background: #3730a3 !important; }
 .nl-extra-fmts { border-left: 1px solid rgb(var(--color-neutral-200)); padding-left: 8px; margin-left: 4px; display: inline-flex; gap: 4px; align-items: center; vertical-align: middle; }
 .dark .nl-extra-fmts { border-left-color: rgb(var(--color-neutral-700)); }
+/* Quill snow forces every toolbar <button> to float:left; width:28px; height:24px, which clumps the
+   custom buttons into 28px slivers. Re-assert their box with ID-scoped selectors (which beat
+   .ql-snow .ql-toolbar button) and lay the toolbar out as wrapping flex rows. */
+#nl-quill-wrap #nl-toolbar, #wl-quill-wrap #wl-toolbar { display: flex; flex-wrap: wrap; align-items: center; row-gap: 6px; }
+#nl-toolbar .ql-formats, #wl-toolbar .ql-formats { display: inline-flex !important; align-items: center; margin-right: 12px; }
+#nl-toolbar .nl-extra-fmts, #wl-toolbar .nl-extra-fmts { display: inline-flex !important; margin-right: 0; }
+#nl-toolbar .nl-tb-btn, #wl-toolbar .nl-tb-btn {
+  float: none; width: auto; height: auto; display: inline-block;
+  padding: 4px 10px; font-size: 0.8rem; line-height: 1.4;
+  border: 1px solid rgb(var(--color-neutral-300)); border-radius: 4px;
+  background: white; color: rgb(var(--color-neutral-700));
+  font-weight: 500; cursor: pointer; white-space: nowrap; position: relative;
+}
+#nl-toolbar .nl-tb-btn:hover, #wl-toolbar .nl-tb-btn:hover { background: rgb(var(--color-neutral-100)); }
+.dark #nl-toolbar .nl-tb-btn, .dark #wl-toolbar .nl-tb-btn { background: rgb(var(--color-neutral-800)); border-color: rgb(var(--color-neutral-600)); color: rgb(var(--color-neutral-300)); }
+.dark #nl-toolbar .nl-tb-btn:hover, .dark #wl-toolbar .nl-tb-btn:hover { background: rgb(var(--color-neutral-700)); }
+.nl-btn-embed, .nl-copy-embed { margin: 20px 0; }
+#nl-editor .nl-copy-btn, #wl-editor .nl-copy-btn { cursor: pointer; }
+/* Narrow editor viewport: promo code and card titles take the full width, copy button and
+   card buttons drop below as full-width blocks (matches the small-screen email layout) */
+@media only screen and (max-width:680px){
+  #nl-editor .nl-copy-inner, #wl-editor .nl-copy-inner{flex-direction:column!important;align-items:stretch!important;gap:10px!important;text-align:center!important;}
+  #nl-editor .nl-copy-code, #wl-editor .nl-copy-code{font-size:18px!important;overflow-wrap:anywhere!important;}
+  #nl-editor .nl-copy-btn, #wl-editor .nl-copy-btn{width:100%!important;box-sizing:border-box!important;padding:12px 14px!important;font-size:15px!important;}
+  #nl-editor .nl-btn-embed a, #wl-editor .nl-btn-embed a{display:block!important;text-align:center!important;box-sizing:border-box!important;}
+  #nl-editor .nl-card-btn, #wl-editor .nl-card-btn{display:block!important;text-align:center!important;}
+}
 .nl-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.6); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .nl-modal-box { background: rgb(var(--color-neutral)); border-radius: 12px; padding: 1.5rem; max-width: 560px; width: 100%; max-height: 80vh; overflow-y: auto; }
 .dark .nl-modal-box { background: rgb(var(--color-neutral-800)); }
@@ -2278,11 +2386,11 @@ Loading cron job logs...
   color: rgb(var(--color-neutral-500));
 }
 
-.nl-event-card-embed { margin: 16px 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
+.nl-event-card-embed, .nl-product-card-embed { margin: 16px 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
 .nl-event-card-embed .nl-event-card-img-wrap { background: #f1f5f9; line-height: 0; font-size: 0; }
 .nl-event-card-embed .nl-event-card-img-wrap img { width: 100%; height: auto; display: block; }
 /* Keep loose pasted/linked images inside the editor frame (mirrors the email shell) */
-#nl-editor .ql-editor img { max-width: 100%; height: auto; }
+#nl-editor .ql-editor img, #wl-editor .ql-editor img { max-width: 100%; height: auto; }
 .nl-calendar-embed { margin: 16px 0; padding: 16px; background: #f8f9ff; border: 1px solid #dde0fa; border-radius: 10px; overflow: hidden; }
 .nl-cal-check-card { border: 1px solid rgb(var(--color-neutral-200)); border-radius: 8px; padding: 0.625rem 0.875rem; display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 0.5rem; cursor: pointer; transition: background 0.15s; }
 .dark .nl-cal-check-card { border-color: rgb(var(--color-neutral-700)); }
@@ -2645,6 +2753,7 @@ loadCronLogs();
 loadShopPromoCodes();
 revealAccountsTabIfOwner();
 if (window.ShopInvoiceImportAdmin) ShopInvoiceImportAdmin.init();
+if (window.ShopPreInvoiceAdmin) ShopPreInvoiceAdmin.init();
 handleAdminHash();
 // Verify session is still valid in background
 verifySession();
@@ -2688,6 +2797,7 @@ localStorage.setItem('admin_user', JSON.stringify(currentUser));
 }
 revealAccountsTabIfOwner();
 if (window.ShopInvoiceImportAdmin) ShopInvoiceImportAdmin.init();
+if (window.ShopPreInvoiceAdmin) ShopPreInvoiceAdmin.init();
 }
 // If OK, dashboard is already showing - do nothing
 } catch (err) {
@@ -2734,6 +2844,7 @@ loadCronLogs();
       loadShopPromoCodes();
       revealAccountsTabIfOwner();
       if (window.ShopInvoiceImportAdmin) ShopInvoiceImportAdmin.init();
+if (window.ShopPreInvoiceAdmin) ShopPreInvoiceAdmin.init();
       handleAdminHash();
 } else {
 errorEl.textContent = data.error === 'invalid_credentials' ? 'Invalid email or password' : 'Login failed';
@@ -4017,6 +4128,8 @@ function switchAdminTab(tab, options = {}) {
     loadNewsletterRecipients();
     loadNewsletterEvents();
     nlInitEditor();
+    wlInitEditor();
+    wlLoad();
   }
   if (tab === 'blog') {
     blogInitTab();
@@ -4024,6 +4137,7 @@ function switchAdminTab(tab, options = {}) {
   if (tab === 'shop-promos') loadShopPromoCodes();
   if (tab === 'products') {
     loadShopCategories();
+    if (window.ShopFeaturedAdmin) ShopFeaturedAdmin.load();
   }
   if (options.sectionId) {
     setTimeout(() => scrollToAdminSection(options.sectionId), 80);
@@ -4076,6 +4190,9 @@ if (window.ShopFinance) {
 }
 if (window.ShopInvoiceImportAdmin) {
   ShopInvoiceImportAdmin.init();
+}
+if (window.ShopPreInvoiceAdmin) {
+  ShopPreInvoiceAdmin.init();
 }
 
 // Image Upload Handlers
@@ -7678,6 +7795,9 @@ function nlNewDraft() {
 }
 
 let nlQuill = null;
+let wlQuill = null;
+let wlReady = false;
+let nlPickerTargetQuill = null;
 let nlEditorReady = false;
 
 const quillMarkdownKeyboardBindings = {
@@ -7749,6 +7869,25 @@ function registerNewsletterQuillBlots() {
   EventCardBlot.className = 'nl-event-card-embed';
   Quill.register(EventCardBlot);
 
+  // Product cards reuse the event-card shape with their own blot and class, so the email
+  // cleaner can tell them apart if ever needed; styling matches the event card.
+  class ProductCardBlot extends BlockEmbed {
+    static create(html) {
+      const node = super.create();
+      node.setAttribute('data-card', html);
+      node.innerHTML = html;
+      node.contentEditable = 'false';
+      return node;
+    }
+    static value(node) {
+      return node.getAttribute('data-card');
+    }
+  }
+  ProductCardBlot.blotName = 'product-card';
+  ProductCardBlot.tagName = 'div';
+  ProductCardBlot.className = 'nl-product-card-embed';
+  Quill.register(ProductCardBlot);
+
   class CalendarBlot extends BlockEmbed {
     static create(html) {
       const node = super.create();
@@ -7765,6 +7904,74 @@ function registerNewsletterQuillBlots() {
   CalendarBlot.tagName = 'div';
   CalendarBlot.className = 'nl-calendar-embed';
   Quill.register(CalendarBlot);
+
+  // Button link and copy box embeds. Both store their raw value as JSON in data-card
+  // (stripped from the email by cleanNewsletterBody / buildNlEmailHtml) and render
+  // fully inline-styled inner HTML, because emails carry no stylesheet.
+  function nlEsc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function nlParseBlotValue(value) {
+    if (typeof value === 'string') {
+      try { return JSON.parse(value); } catch (e) { return { t: value }; }
+    }
+    return value || {};
+  }
+  function nlButtonInnerHtml(v) {
+    const text = String(v && v.t || '').trim() || 'Button';
+    let url = String(v && v.u || '').trim();
+    if (url && !/^(https?:|mailto:)/i.test(url)) url = 'https://' + url;
+    return '<a href="' + nlEsc(url || '#') + '" target="_blank" rel="noopener" style="display:inline-block;background:#2563eb;color:#ffffff !important;text-decoration:none;font-weight:600;font-size:15px;line-height:1.4;padding:12px 24px;border-radius:8px;">' + nlEsc(text) + '</a>';
+  }
+  class ButtonBlot extends BlockEmbed {
+    static create(value) {
+      const node = super.create();
+      const v = nlParseBlotValue(value);
+      node.setAttribute('data-card', JSON.stringify(v));
+      node.innerHTML = nlButtonInnerHtml(v);
+      node.contentEditable = 'false';
+      return node;
+    }
+    static value(node) {
+      return node.getAttribute('data-card');
+    }
+  }
+  ButtonBlot.blotName = 'nl-button';
+  ButtonBlot.tagName = 'div';
+  ButtonBlot.className = 'nl-btn-embed';
+  Quill.register(ButtonBlot);
+
+  function nlCopyBoxInnerHtml(v) {
+    const code = String(v && v.t || '').trim();
+    const label = String(v && v.l || '').trim();
+    // nl-copy-inner / nl-copy-code / nl-copy-btn are hooks for the media queries in the email
+    // <style> block: on small screens the box stacks, code on top, full-width button below.
+    return '<div class="nl-copy-inner" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 18px;background:#f8f9ff;border:1px dashed #b9c0f2;border-radius:10px;">'
+      + '<div style="min-width:0;">'
+      + (label ? '<div style="font-size:12px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#6b7280;margin-bottom:4px;">' + nlEsc(label) + '</div>' : '')
+      + '<span class="nl-copy-code" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:20px;font-weight:700;letter-spacing:0.08em;color:#111827;user-select:all;word-break:break-all;">' + nlEsc(code) + '</span>'
+      + '</div>'
+      + '<a href="https://shop.dicebastion.com/" target="_blank" rel="noopener" class="nl-copy-btn" style="flex-shrink:0;padding:8px 14px;font-size:13px;font-weight:600;color:#ffffff;background:#2563eb;border:1px solid #2563eb;border-radius:8px;text-decoration:none;">Shop now</a>'
+      + '</div>';
+  }
+  class CopyBoxBlot extends BlockEmbed {
+    static create(value) {
+      const node = super.create();
+      const v = nlParseBlotValue(value);
+      node.setAttribute('data-card', JSON.stringify(v));
+      node.innerHTML = nlCopyBoxInnerHtml(v);
+      node.contentEditable = 'false';
+      return node;
+    }
+    static value(node) {
+      return node.getAttribute('data-card');
+    }
+  }
+  CopyBoxBlot.blotName = 'nl-copy';
+  CopyBoxBlot.tagName = 'div';
+  CopyBoxBlot.className = 'nl-copy-embed';
+  Quill.register(CopyBoxBlot);
 }
 
 function registerBlogQuillBlots() {
@@ -7820,6 +8027,111 @@ function initQuillEditor(containerId, toolbarId, options = {}) {
   });
 }
 
+function wlInitEditor() {
+  if (wlReady) return;
+  wlReady = true;
+  loadQuillAssets(function () {
+    if (wlQuill) return;
+    wlQuill = initQuillEditor('#wl-editor', '#wl-toolbar', {
+      placeholder: 'Write the welcome email...',
+      newsletterBlots: true,
+      keyboardBindings: quillMarkdownKeyboardBindings,
+    });
+  });
+}
+
+async function wlLoad() {
+  try {
+    const res = await fetch(`${API_BASE}/admin/newsletter/welcome`, {
+      headers: { 'X-Session-Token': sessionToken }
+    });
+    if (!res.ok) throw new Error('load failed');
+    const cfg = await res.json();
+    const subjectEl = document.getElementById('wl-subject');
+    if (subjectEl) subjectEl.value = cfg.subject || '';
+    const enabledEl = document.getElementById('wl-enabled');
+    if (enabledEl) enabledEl.checked = Number(cfg.enabled) === 1;
+    if (wlQuill && cfg.html) wlQuill.root.innerHTML = cfg.html;
+  } catch (e) {
+    console.error('wlLoad error:', e);
+  }
+}
+
+function wlShowStatus(msg) {
+  const el = document.getElementById('wl-status');
+  if (el) el.textContent = msg;
+}
+
+async function saveWelcome() {
+  const btn = document.getElementById('wl-save-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    const subject = document.getElementById('wl-subject').value;
+    const html = wlQuill ? wlQuill.root.innerHTML : '';
+    const enabled = document.getElementById('wl-enabled').checked ? 1 : 0;
+    const res = await fetch(`${API_BASE}/admin/newsletter/welcome`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': sessionToken },
+      body: JSON.stringify({ subject, html, enabled })
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || 'Save failed');
+    }
+    wlShowStatus('Saved');
+    setTimeout(() => wlShowStatus(''), 3000);
+  } catch (e) {
+    wlShowStatus('Save failed');
+    Modal.alert({ title: 'Error', message: 'Could not save the welcome email. ' + e.message });
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save Welcome Email'; }
+  }
+}
+
+function previewWelcome() {
+  const subject = document.getElementById('wl-subject').value.trim() || 'Welcome Email Preview';
+  const bodyHtml = wlQuill ? wlQuill.root.innerHTML.trim() : '';
+  if (!bodyHtml || bodyHtml === '<p><br></p>') {
+    Modal.alert({ title: 'Empty', message: 'Add some content before previewing.' });
+    return;
+  }
+  const fullHtml = buildNlEmailHtml(bodyHtml, subject);
+  const frame = document.getElementById('nl-preview-frame');
+  frame.srcdoc = fullHtml;
+  document.getElementById('nl-preview-modal').style.display = 'flex';
+}
+
+async function sendWelcomeTest() {
+  const subject = document.getElementById('wl-subject').value.trim();
+  const bodyHtml = wlQuill ? wlQuill.root.innerHTML.trim() : '';
+  if (!subject) { Modal.alert({ title: 'Missing Subject', message: 'Please enter a subject line before sending a test.' }); return; }
+  if (!bodyHtml || bodyHtml === '<p><br></p>') { Modal.alert({ title: 'Empty', message: 'Please write some content before sending a test.' }); return; }
+  const to = (prompt('Send a test copy of the welcome email to:', '') || '').trim();
+  if (!to) return;
+  const btn = document.getElementById('wl-test-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending test...'; }
+  try {
+    await saveWelcome(); // test sends exactly what is configured
+    const res = await fetch(`${API_BASE}/admin/newsletter/welcome/test-send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': sessionToken },
+      body: JSON.stringify({ to })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      wlShowStatus(data.skipped
+        ? 'Test not delivered: email sending is not configured on this environment.'
+        : 'Test welcome email sent to ' + data.to + '.');
+    } else {
+      throw new Error(data.error || 'Send failed');
+    }
+  } catch (e) {
+    Modal.alert({ title: 'Error', message: 'Test send failed. ' + e.message });
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send Test'; }
+  }
+}
+
 function nlInitEditor() {
   if (nlEditorReady) return;
   nlEditorReady = true;
@@ -7834,6 +8146,7 @@ function nlCreateEditor() {
     newsletterBlots: true,
     keyboardBindings: quillMarkdownKeyboardBindings,
   });
+  nlInstallCtaLinkHandler();
 
   nlQuill.on('text-change', function() {
     if (nlRestoringDraft) return;
@@ -7879,6 +8192,106 @@ async function loadNewsletterEvents() {
     console.error('Newsletter events error:', err);
     nlEvents = [];
   }
+}
+
+let nlProducts = null;
+
+/** Listed, active shop products for the Insert Product picker. Cached after the first load. */
+async function loadNlProducts() {
+  if (nlProducts) return nlProducts;
+  try {
+    const res = await fetch(`${API_BASE}/admin/products`, {
+      headers: { 'X-Session-Token': sessionToken }
+    });
+    const all = await res.json();
+    nlProducts = (Array.isArray(all) ? all : []).filter(function (p) {
+      return Number(p.is_active) === 1 && (p.catalog_status || 'listed') === 'listed';
+    });
+  } catch (err) {
+    console.error('Newsletter products error:', err);
+    nlProducts = [];
+  }
+  return nlProducts;
+}
+
+function nlProductPrice(p) {
+  const cur = String(p.currency || 'GBP').toUpperCase() === 'EUR' ? '€' : '£';
+  return cur + (Number(p.price || 0) / 100).toFixed(2);
+}
+
+function renderNlProductPickerList(filter) {
+  const list = document.getElementById('nl-product-picker-list');
+  if (!list) return;
+  const esc = window.escapeHtml || function (s) { return String(s == null ? '' : s); };
+  const q = String(filter || '').trim().toLowerCase();
+  const items = (nlProducts || []).filter(function (p) {
+    if (!q) return true;
+    return String(p.name || '').toLowerCase().includes(q) || String(p.ean || '').includes(q);
+  });
+  if (!items.length) {
+    list.innerHTML = '<div style="text-align:center;padding:1.5rem;color:rgb(var(--color-neutral-500));">No matching products.</div>';
+    return;
+  }
+  list.innerHTML = items.map(function (p) {
+    const idx = nlProducts.indexOf(p);
+    const imgHtml = p.image_url ? `<img class="nl-event-pick-img" src="${esc(p.image_url)}" alt="">` : '<div class="nl-event-pick-img"></div>';
+    return `
+      <div class="nl-event-pick-card" onclick="insertNlProductBlock(${idx})">
+        ${imgHtml}
+        <div>
+          <div class="nl-event-pick-title">${esc(p.name || '')}</div>
+          <div class="nl-event-pick-date">${nlProductPrice(p)}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function openNlProductPicker(q) {
+  nlPickerTargetQuill = q || nlQuill;
+  document.getElementById('nl-product-picker').style.display = 'flex';
+  const search = document.getElementById('nl-product-search');
+  if (search) search.value = '';
+  await loadNlProducts();
+  renderNlProductPickerList('');
+}
+
+function closeNlProductPicker() {
+  document.getElementById('nl-product-picker').style.display = 'none';
+}
+
+function insertNlProductBlock(idx) {
+  closeNlProductPicker();
+  const quill = nlPickerTargetQuill || nlQuill;
+  if (!quill) return;
+  const p = nlProducts[idx];
+  if (!p) return;
+  const esc = window.escapeHtml || function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+
+  // object-fit:contain keeps the product photo uncropped; normalizeEmailImages leaves such tags alone.
+  const imgPart = p.image_url
+    ? '<div style="background:#f1f5f9;line-height:0;font-size:0;"><img src="' + esc(p.image_url) + '" alt="" style="display:block;width:100%;max-height:280px;object-fit:contain;border:0;"></div>'
+    : '';
+  const descPart = p.summary
+    ? '<p style="margin:8px 0 0 0;font-size:14px;color:#475569;">' + esc(p.summary) + '</p>'
+    : '';
+  const linkHref = p.slug
+    ? 'https://shop.dicebastion.com/products/' + encodeURIComponent(p.slug)
+    : 'https://shop.dicebastion.com';
+
+  const cardHtml = imgPart
+    + '<div class="nl-card-body" style="padding:18px 20px 20px 20px;">'
+    + '<p style="font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#4f46e5;margin:0 0 8px 0;">From the Shop</p>'
+    + '<h3 style="font-size:18px;font-weight:700;color:#111827;margin:0 0 8px 0;line-height:1.3;">' + esc(p.name || '') + '</h3>'
+    + '<p style="margin:0 0 4px 0;font-size:14px;color:#64748b;">' + nlProductPrice(p) + '</p>'
+    + descPart
+    + '<a class="nl-card-btn" href="' + linkHref + '" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:11px 24px;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;margin-top:14px;letter-spacing:0.01em;">View Product</a>'
+    + '</div>';
+
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'product-card', cardHtml, 'user');
+  quill.setSelection(index + 1, 0, 'user');
 }
 
 function nlEventImageSrc(ev) {
@@ -7935,7 +8348,8 @@ function renderNlEventPickerList() {
   }).join('');
 }
 
-function openNlEventPicker() {
+function openNlEventPicker(q) {
+  nlPickerTargetQuill = q || nlQuill;
   renderNlEventPickerList();
   document.getElementById('nl-event-picker').style.display = 'flex';
 }
@@ -7946,7 +8360,8 @@ function closeNlEventPicker() {
 
 function insertNlEventBlock(idx) {
   closeNlEventPicker();
-  if (!nlQuill) return;
+  const quill = nlPickerTargetQuill || nlQuill;
+  if (!quill) return;
   const ev = nlEvents[idx];
   if (!ev) return;
 
@@ -7966,18 +8381,18 @@ function insertNlEventBlock(idx) {
     : 'https://dicebastion.com/events';
 
   const cardHtml = imgPart
-    + '<div style="padding:18px 20px 20px 20px;">'
+    + '<div class="nl-card-body" style="padding:18px 20px 20px 20px;">'
     + '<p style="font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#4f46e5;margin:0 0 8px 0;">Upcoming Event</p>'
     + '<h3 style="font-size:18px;font-weight:700;color:#111827;margin:0 0 8px 0;line-height:1.3;">' + nlEventDisplayName(ev) + '</h3>'
     + '<p style="margin:0 0 4px 0;font-size:14px;color:#64748b;">' + dateStr + ' at ' + timeStr + '</p>'
     + locationPart + descPart
-    + '<a href="' + linkHref + '" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:11px 24px;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;margin-top:14px;letter-spacing:0.01em;">View Event</a>'
+    + '<a class="nl-card-btn" href="' + linkHref + '" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:11px 24px;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;margin-top:14px;letter-spacing:0.01em;">View Event</a>'
     + '</div>';
 
-  const range = nlQuill.getSelection(true);
-  const index = range ? range.index : nlQuill.getLength() - 1;
-  nlQuill.insertEmbed(index, 'event-card', cardHtml, 'user');
-  nlQuill.setSelection(index + 1, 0, 'user');
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'event-card', cardHtml, 'user');
+  quill.setSelection(index + 1, 0, 'user');
 }
 
 function buildCalendarHtml(events) {
@@ -8027,7 +8442,8 @@ function buildCalendarHtml(events) {
     + '</table>';
 }
 
-function openNlCalendarPicker() {
+function openNlCalendarPicker(q) {
+  nlPickerTargetQuill = q || nlQuill;
   renderNlCalendarPickerList();
   document.getElementById('nl-calendar-picker').style.display = 'flex';
 }
@@ -8072,20 +8488,62 @@ function insertNlCalendarBlock() {
   const boxes = document.querySelectorAll('#nl-calendar-picker-list input[type="checkbox"]:checked');
   const selected = Array.from(boxes).map(b => nlEvents[parseInt(b.value)]).filter(Boolean);
   closeNlCalendarPicker();
-  if (!nlQuill || selected.length === 0) return;
+  const quill = nlPickerTargetQuill || nlQuill;
+  if (!quill || selected.length === 0) return;
   const calHtml = buildCalendarHtml(selected);
-  const range = nlQuill.getSelection(true);
-  const index = range ? range.index : nlQuill.getLength() - 1;
-  nlQuill.insertEmbed(index, 'event-calendar', calHtml, 'user');
-  nlQuill.setSelection(index + 1, 0, 'user');
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'event-calendar', calHtml, 'user');
+  quill.setSelection(index + 1, 0, 'user');
 }
 
-function nlInsertDivider() {
-  if (!nlQuill) return;
-  const range = nlQuill.getSelection(true);
-  const index = range ? range.index : nlQuill.getLength() - 1;
-  nlQuill.insertEmbed(index, 'divider', true, 'user');
-  nlQuill.setSelection(index + 1, 0, 'user');
+function nlInsertDivider(q) {
+  const quill = q || nlQuill;
+  if (!quill) return;
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'divider', true, 'user');
+  quill.setSelection(index + 1, 0, 'user');
+}
+
+function nlInsertButton(q) {
+  const quill = q || nlQuill;
+  if (!quill) return;
+  const text = (prompt('Button text:', '') || '').trim();
+  if (!text) return;
+  const url = (prompt('Button link URL:', 'https://') || '').trim();
+  if (!url || url === 'https://') return;
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'nl-button', JSON.stringify({ t: text, u: url }), 'user');
+  quill.setSelection(index + 1, 0, 'user');
+}
+
+function nlInsertCopyBox(q) {
+  const quill = q || nlQuill;
+  if (!quill) return;
+  const code = (prompt('Promo code to show in the box (for example SAVE10):', '') || '').trim();
+  if (!code) return;
+  const label = (prompt('Optional label above the text (for example "Promo code"):', '') || '').trim();
+  const range = quill.getSelection(true);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertEmbed(index, 'nl-copy', JSON.stringify({ t: code, l: label }), 'user');
+  quill.setSelection(index + 1, 0, 'user');
+}
+
+let nlCtaHandlerInstalled = false;
+
+/** Clicks on a promo box's Shop now link open the shop in a new tab instead of navigating the admin page. */
+function nlInstallCtaLinkHandler() {
+  if (nlCtaHandlerInstalled) return;
+  nlCtaHandlerInstalled = true;
+  document.addEventListener('click', function (e) {
+    const link = e.target && e.target.closest ? e.target.closest('a.nl-copy-btn') : null;
+    if (!link) return;
+    e.preventDefault();
+    const href = link.getAttribute('href');
+    if (href) window.open(href, '_blank', 'noopener');
+  });
 }
 
 function clearNewsletter() {
@@ -8122,9 +8580,21 @@ function buildNlEmailHtml(bodyHtml, subject) {
   const body = nlNormalizeEmailImages(bodyHtml
     .replace(/ data-card="[^"]*"/g, '')
     .replace(/ contenteditable="[^"]*"/g, '')
+    // Keep the embed class alongside the inline style so the mobile media query can target it
     .replace(/class="nl-event-card-embed"/g,
-      'style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
-    .replace(/class="nl-calendar-embed"/g, 'style="margin:24px 0;"')
+      'class="nl-event-card-embed" style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
+    .replace(/class="nl-product-card-embed"/g,
+      'class="nl-product-card-embed" style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
+    .replace(/class="nl-calendar-embed"/g, 'class="nl-calendar-embed" style="margin:24px 0;"')
+    .replace(/class="nl-btn-embed"/g, 'class="nl-btn-embed" style="text-align:center;margin:20px 0;"')
+    .replace(/class="nl-copy-embed"/g, 'class="nl-copy-embed" style="margin:20px 0;"')
+    // Copy box inner: ship the stacked layout inline (label and code full width on top,
+    // full-width Shop now button below); nlWide below restores the side-by-side row on wide
+    // screens. The CTA is a plain link, so it also works in real mail clients.
+    .replace(/class="nl-copy-inner" style="[^"]*"/g,
+      'class="nl-copy-inner" style="padding:14px 18px;background:#f8f9ff;border:1px dashed #b9c0f2;border-radius:10px;text-align:center;"')
+    .replace(/<(button|a)\b[^>]*class="nl-copy-btn"[^>]*>[\s\S]*?<\/\1>/gi,
+      '<a href="https://shop.dicebastion.com/" target="_blank" rel="noopener" class="nl-copy-btn" style="display:block;width:100%;box-sizing:border-box;margin-top:10px;padding:12px 14px;font-size:15px;font-weight:600;color:#ffffff;background:#2563eb;border:1px solid #2563eb;border-radius:8px;text-decoration:none;text-align:center;">Shop now</a>')
     .replace(/ class="ql-[^"]*"/g, '')
     .replace(/<p[^>]*>\s*<br\s*\/?>\s*<\/p>/gi, ''));
   // Goldmark terminates a script block on a literal closing style tag,
@@ -8139,18 +8609,40 @@ function buildNlEmailHtml(bodyHtml, subject) {
     + 'ul,ol{margin:0 0 14px 0;padding-left:1.5em;}li{margin:0 0 5px 0;}'
     + 'a{color:#4f46e5;}hr{border:none;border-top:1px solid #e5e7eb;margin:24px 0;}'
     + stC;
-  const ecMedia = stO + '@media only screen and (max-width:480px){.ec-cell{display:block!important;width:100%!important;padding:0 0 12px 0!important;}}' + stC;
-  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>' + subject + '</title>' + pReset + ecMedia + '</head>'
+  const ecMedia = stO + '@media only screen and (max-width:680px){.ec-cell{display:block!important;width:100%!important;padding:0 0 12px 0!important;}}' + stC;
+  // Narrow-screen (<=680px, anything narrower than the 680px email shell) tweaks: the subject
+  // title takes the full width, card/button links become full-width blocks. The copy box needs
+  // no rules here: it is shipped stacked inline (code centred on top, full-width Copy button
+  // below), and nlWide restores the side-by-side row on wide screens.
+  const nlMedia = stO + '@media only screen and (max-width:680px){'
+    + '.nl-shell{padding:12px 8px!important;}'
+    + '.nl-header{padding:24px 20px 20px 20px!important;}'
+    + '.nl-subject{font-size:22px!important;max-width:100%!important;}'
+    + '.nl-body{padding:20px!important;font-size:15px!important;}'
+    + '.nl-footer{padding:16px 20px!important;}'
+    + '.nl-card-body{padding:14px 16px 16px 16px!important;}'
+    + '.nl-card-body h3{font-size:16px!important;}'
+    + '.nl-card-btn{display:block!important;text-align:center!important;}'
+    + '.nl-btn-embed a{display:block!important;text-align:center!important;box-sizing:border-box!important;}'
+    + '.nl-copy-code{display:block;margin-top:2px!important;font-size:18px!important;overflow-wrap:anywhere!important;}'
+    + '}' + stC;
+  // Wide screens: restore the copy box row (label+code left, Shop now button right). The stacked
+  // layout is the inline default, so these overrides need !important to beat inline styles.
+  const nlWide = stO + '@media only screen and (min-width:681px){'
+    + '.nl-copy-inner{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;flex-wrap:wrap!important;text-align:left!important;}'
+    + '.nl-copy-btn{display:inline-block!important;width:auto!important;box-sizing:content-box!important;margin-left:auto!important;margin-top:0!important;padding:8px 14px!important;font-size:13px!important;}'
+    + '}' + stC;
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>' + subject + '</title>' + pReset + ecMedia + nlMedia + nlWide + '</head>'
     + '<body style="margin:0;padding:0;background:#f0f0f8;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif;color:#1a1a1a;">'
-    + '<div style="max-width:680px;margin:0 auto;padding:24px 16px;">'
+    + '<div class="nl-shell" style="max-width:680px;margin:0 auto;padding:24px 16px;">'
     + '<div style="background:#ffffff;border-radius:16px;border:1px solid #dde0fa;overflow:hidden;">'
-    + '<div style="background-color:#2d1f8a;background-image:url(https://dicebastion.com/img/clubfull.png?v=2);background-size:cover;background-position:center 40%;">'
-    + '<div style="background:linear-gradient(155deg,rgba(6,8,40,0.55) 0%,rgba(79,70,229,0.88) 100%);padding:36px 32px 32px 32px;">'
+    + '<div style="background:linear-gradient(155deg,#2d1f8a 0%,#4f46e5 100%);">'
+    + '<div class="nl-header" style="padding:36px 32px 32px 32px;">'
     + '<div style="font-size:11px;font-weight:700;letter-spacing:0.16em;text-transform:uppercase;color:rgba(255,255,255,0.6);margin-bottom:12px;">Dice Bastion</div>'
-    + '<div style="font-size:26px;font-weight:800;color:#ffffff;line-height:1.25;letter-spacing:-0.02em;max-width:480px;">' + subject.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</div>'
+    + '<div class="nl-subject" style="font-size:26px;font-weight:800;color:#ffffff;line-height:1.25;letter-spacing:-0.02em;max-width:480px;">' + subject.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</div>'
     + '</div></div>'
-    + '<div style="padding:32px;line-height:1.75;font-size:16px;color:#1a1a1a;">' + body + '</div>'
-    + '<div style="padding:20px 32px;background:#f8f8fc;border-top:1px solid #ebebf5;font-size:12px;color:#9ca3af;line-height:1.6;">'
+    + '<div class="nl-body" style="padding:32px;line-height:1.75;font-size:16px;color:#1a1a1a;">' + body + '</div>'
+    + '<div class="nl-footer" style="padding:20px 32px;background:#f8f8fc;border-top:1px solid #ebebf5;font-size:12px;color:#9ca3af;line-height:1.6;">'
     + '<p style="margin:0 0 6px 0;">You\'re receiving this as a Dice Bastion member who signed up for updates.</p>'
     + '<p style="margin:0;"><a href="https://dicebastion.com/account" style="color:#9ca3af;text-decoration:underline;">Manage email preferences</a></p>'
     + '</div>'

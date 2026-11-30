@@ -75,6 +75,7 @@ import {
   getImportSession,
   addImportLine,
   addImportLinesBatch,
+  addPreInvoiceItems,
   removeImportLine,
   setImportLinesBundle,
   parseLedgerDate,
@@ -2345,11 +2346,29 @@ function cleanNewsletterBody(html) {
     .replace(/ data-card="[^"]*"/g, '')
     // contenteditable is a browser-only attribute
     .replace(/ contenteditable="[^"]*"/g, '')
-    // Replace the Quill event-card class with full inline styles for email clients
+    // Keep each embed's class alongside the inline style so the mobile media query in
+    // wrapNewsletterHtml can target the embeds (classes are inert otherwise in email)
     .replace(/class="nl-event-card-embed"/g,
-      'style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
+      'class="nl-event-card-embed" style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
+    .replace(/class="nl-product-card-embed"/g,
+      'class="nl-product-card-embed" style="margin:24px 0;background:#f8f9ff;border:1px solid #dde0fa;border-radius:12px;overflow:hidden;display:block;"')
     // Replace the calendar-embed class (no stylesheet in email) with its margin
-    .replace(/class="nl-calendar-embed"/g, 'style="margin:24px 0;"')
+    .replace(/class="nl-calendar-embed"/g, 'class="nl-calendar-embed" style="margin:24px 0;"')
+    // Button-link and copy-box embeds: the inner HTML is already inline-styled, the outer
+    // div only needs its margin
+    .replace(/class="nl-btn-embed"/g, 'class="nl-btn-embed" style="text-align:center;margin:20px 0;"')
+    .replace(/class="nl-copy-embed"/g, 'class="nl-copy-embed" style="margin:20px 0;"')
+    // Copy box inner: ship the stacked layout inline (label and code full width on top,
+    // full-width Shop now button below) so it holds in every mail client, including ones that
+    // strip <style> or ignore media queries. The wide-screen media query in
+    // wrapNewsletterHtml (NL_WIDE_CSS) restores the side-by-side row on desktop.
+    .replace(/class="nl-copy-inner" style="[^"]*"/g,
+      'class="nl-copy-inner" style="padding:14px 18px;background:#f8f9ff;border:1px dashed #b9c0f2;border-radius:10px;text-align:center;"')
+    // The CTA is a plain link: mail clients strip <script>, so a real button can never work in
+    // an email. Normalise any copy-box button/link (including older draft markup) to the
+    // Shop now anchor.
+    .replace(/<(button|a)\b[^>]*class="nl-copy-btn"[^>]*>[\s\S]*?<\/\1>/gi,
+      '<a href="https://shop.dicebastion.com/" target="_blank" rel="noopener" class="nl-copy-btn" style="display:block;width:100%;box-sizing:border-box;margin-top:10px;padding:12px 14px;font-size:15px;font-weight:600;color:#ffffff;background:#2563eb;border:1px solid #2563eb;border-radius:8px;text-decoration:none;text-align:center;">Shop now</a>')
     // Strip Quill formatting classes (ql-align, ql-indent, etc.) — no stylesheet in email
     .replace(/ class="ql-[^"]*"/g, '')
     // Quill inserts <p><br></p> for every blank line the user types.
@@ -2381,6 +2400,38 @@ function normalizeEmailImages(html) {
 }
 
 /**
+ * Narrow-screen (<=680px, i.e. anything narrower than the 680px email shell) rules for the
+ * newsletter email. Class hooks (nl-shell, nl-header, nl-body, nl-card-body, nl-copy-code, ...)
+ * survive into the email because cleanNewsletterBody keeps the embed classes next to their
+ * inline styles. The copy box needs no rules here: cleanNewsletterBody ships it stacked inline.
+ * On narrow screens the subject title takes the full width and card/button links become
+ * full-width tap targets.
+ */
+const NL_MOBILE_CSS = '@media only screen and (max-width:680px){'
+  + '.ec-cell{display:block!important;width:100%!important;padding:0 0 12px 0!important;}'
+  + '.nl-shell{padding:12px 8px!important;}'
+  + '.nl-header{padding:24px 20px 20px 20px!important;}'
+  + '.nl-subject{font-size:22px!important;max-width:100%!important;}'
+  + '.nl-body{padding:20px!important;font-size:15px!important;}'
+  + '.nl-footer{padding:16px 20px!important;}'
+  + '.nl-card-body{padding:14px 16px 16px 16px!important;}'
+  + '.nl-card-body h3{font-size:16px!important;}'
+  + '.nl-card-btn{display:block!important;text-align:center!important;}'
+  + '.nl-btn-embed a{display:block!important;text-align:center!important;box-sizing:border-box!important;}'
+  + '.nl-copy-code{display:block;margin-top:2px!important;font-size:18px!important;overflow-wrap:anywhere!important;}'
+  + '}'
+
+/**
+ * Wide-screen (>=681px) rules: restore the copy box's side-by-side row (label and code left,
+ * Shop now button right) on desktop. The stacked layout is the inline default, so these
+ * overrides need !important to beat the inline styles in clients that do support media queries.
+ */
+const NL_WIDE_CSS = '@media only screen and (min-width:681px){'
+  + '.nl-copy-inner{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;flex-wrap:wrap!important;text-align:left!important;}'
+  + '.nl-copy-btn{display:inline-block!important;width:auto!important;box-sizing:content-box!important;margin-left:auto!important;margin-top:0!important;padding:8px 14px!important;font-size:13px!important;}'
+  + '}'
+
+/**
  * Wrap newsletter body HTML in a full email template
  */
 function wrapNewsletterHtml(bodyHtml, subject, unsubscribeUrl = null) {
@@ -2394,18 +2445,18 @@ function wrapNewsletterHtml(bodyHtml, subject, unsubscribeUrl = null) {
   return '<!DOCTYPE html><html lang="en"><head>'
     + '<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">'
     + '<title>' + subject + '</title>'
-    + '<style>' + pReset + '</style>'
+    + '<style>' + pReset + NL_MOBILE_CSS + NL_WIDE_CSS + '</style>'
     + '</head>'
     + '<body style="margin:0;padding:0;background:#f0f0f8;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Arial,sans-serif;color:#1a1a1a;">'
-    + '<div style="max-width:680px;margin:0 auto;padding:24px 16px;">'
+    + '<div class="nl-shell" style="max-width:680px;margin:0 auto;padding:24px 16px;">'
     + '<div style="background:#ffffff;border-radius:16px;border:1px solid #dde0fa;overflow:hidden;">'
-    + '<div style="background-color:#2d1f8a;background-image:url(https://dicebastion.com/img/clubfull.png?v=2);background-size:cover;background-position:center 40%;">'
-    + '<div style="background:linear-gradient(155deg,rgba(6,8,40,0.55) 0%,rgba(79,70,229,0.88) 100%);padding:36px 32px 32px 32px;">'
+    + '<div style="background:linear-gradient(155deg,#2d1f8a 0%,#4f46e5 100%);">'
+    + '<div class="nl-header" style="padding:36px 32px 32px 32px;">'
     + '<div style="font-size:11px;font-weight:700;letter-spacing:0.16em;text-transform:uppercase;color:rgba(255,255,255,0.6);margin-bottom:12px;">Dice Bastion</div>'
-    + '<div style="font-size:26px;font-weight:800;color:#ffffff;line-height:1.25;letter-spacing:-0.02em;max-width:480px;">' + subject.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</div>'
+    + '<div class="nl-subject" style="font-size:26px;font-weight:800;color:#ffffff;line-height:1.25;letter-spacing:-0.02em;max-width:480px;">' + subject.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</div>'
     + '</div></div>'
-    + '<div style="padding:32px;line-height:1.75;font-size:16px;color:#1a1a1a;">' + cleaned + '</div>'
-    + '<div style="padding:20px 32px;background:#f8f8fc;border-top:1px solid #ebebf5;font-size:12px;color:#9ca3af;line-height:1.6;">'
+    + '<div class="nl-body" style="padding:32px;line-height:1.75;font-size:16px;color:#1a1a1a;">' + cleaned + '</div>'
+    + '<div class="nl-footer" style="padding:20px 32px;background:#f8f8fc;border-top:1px solid #ebebf5;font-size:12px;color:#9ca3af;line-height:1.6;">'
     + '<p style="margin:0 0 6px 0;">You\'re receiving this as a Dice Bastion member who signed up for updates.</p>'
     + (unsubscribeUrl
         ? '<p style="margin:0;"><a href="' + unsubscribeUrl + '" style="color:#9ca3af;text-decoration:underline;">Unsubscribe</a> &middot; <a href="https://dicebastion.com/account" style="color:#9ca3af;text-decoration:underline;">Manage preferences</a></p>'
@@ -2437,6 +2488,8 @@ function htmlToPlainText(html) {
   t = t.replace(/<li[^>]*>([\.\s\S]*?)<\/li>/gi, (_, s) => '\n- ' + _stripTags(s).trim());
   t = t.replace(/<\/?[uod]l[^>]*>/gi, '\n');
   t = t.replace(/<hr[^>]*>/gi, '\n\n---\n\n');
+  // Copy-box buttons are meaningless in plain text; the code text itself is kept
+  t = t.replace(/<button[^>]*>[\s\S]*?<\/button>/gi, '');
   // Strip all remaining tags
   t = _stripTags(t);
   // Decode common HTML entities
@@ -7847,6 +7900,21 @@ app.post('/admin/finance/import-sessions/:id/lines/batch', requireAdmin, require
   }
 })
 
+// Items entered before the supplier invoice arrives: products and stock with no cost
+// yet. The invoice import links the cost back by EAN (addImportLine opens_existing_stock).
+app.post('/admin/finance/pre-invoice-items', requireAdmin, requireAccountsOwner, async c => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    const result = await addPreInvoiceItems(c.env.DB, body)
+    if (result.error) return c.json(result, LEDGER_ERROR_STATUS[result.error] || 400)
+    invalidateProductCategoryMetaCache()
+    return c.json({ success: true, ...result })
+  } catch (e) {
+    console.error('[finance/pre-invoice-items POST] ERROR:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
 app.put('/admin/finance/import-sessions/:id/bundle', requireAdmin, requireAccountsOwner, async c => {
   try {
     const id = parseInt(c.req.param('id'), 10)
@@ -10143,6 +10211,166 @@ app.put('/admin/product-categories', requireAdmin, async (c) => {
   }
 })
 
+// ====== Featured shop cards (top-of-shop section on shop.dicebastion.com) ======
+
+const SHOP_FEATURED_SLOTS = 4
+const SHOP_ORIGIN_DEFAULT = 'https://shop.dicebastion.com'
+
+async function ensureShopFeaturedCardsSchema(db) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS shop_featured_cards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slot INTEGER NOT NULL UNIQUE,
+      kind TEXT NOT NULL CHECK (kind IN ('product', 'category')),
+      ref TEXT NOT NULL,
+      custom_name TEXT,
+      image_url TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+}
+
+async function readShopFeaturedCards(db) {
+  await ensureShopFeaturedCardsSchema(db)
+  const rows = await db.prepare(`
+    SELECT slot, kind, ref, custom_name, image_url
+    FROM shop_featured_cards
+    ORDER BY slot ASC
+  `).all()
+  return rows.results || []
+}
+
+// Public: resolved cards for the shop homepage. Missing/inactive refs are skipped.
+app.get('/shop-featured', async (c) => {
+  try {
+    const shopOrigin = SHOP_ORIGIN_DEFAULT
+    const rows = await readShopFeaturedCards(c.env.DB)
+    const meta = await listProductCategoryMeta(c.env.DB)
+    const metaByKey = new Map(meta.map((m) => [categoryMatchKey(m.name), m]))
+    const cards = []
+    for (const row of rows) {
+      const slot = Number(row.slot)
+      const kind = String(row.kind || '')
+      const customName = clampSeoText(row.custom_name, 120)
+      const customImage = ensureAbsoluteImageUrl(row.image_url, shopOrigin)
+      if (kind === 'product') {
+        const pid = parseInt(row.ref, 10)
+        if (!Number.isFinite(pid) || pid <= 0) continue
+        const product = await c.env.DB.prepare(
+          'SELECT id, name, slug, image_url, is_active FROM products WHERE id = ?'
+        ).bind(pid).first()
+        if (!product || Number(product.is_active) !== 1) continue
+        const slug = String(product.slug || '').trim()
+        if (!slug) continue
+        cards.push({
+          slot,
+          kind: 'product',
+          product_id: product.id,
+          slug,
+          name: customName || String(product.name || ''),
+          image_url: customImage || ensureAbsoluteImageUrl(product.image_url, shopOrigin),
+          href: '/products/' + encodeURIComponent(slug)
+        })
+      } else if (kind === 'category') {
+        const name = normalizeCategoryLabel(row.ref)
+        if (!name || isDrinksCategoryName(name)) continue
+        const catMeta = metaByKey.get(categoryMatchKey(name))
+        if (!catMeta) continue
+        const displayName = catMeta.name
+        let image = customImage || ensureAbsoluteImageUrl(catMeta.seo_image, shopOrigin)
+        if (!image) {
+          const products = await c.env.DB.prepare(
+            'SELECT id, name, slug, image_url, stock_quantity, category FROM products WHERE is_active = 1'
+          ).all()
+          const inCategory = (products.results || []).filter((p) => productBelongsToCategory(p, displayName))
+          const ordered = sortCatalogueProducts(inCategory)
+          const withImage = ordered.find((p) => p.image_url && isProductInStock(p)) || ordered.find((p) => p.image_url)
+          image = withImage ? ensureAbsoluteImageUrl(withImage.image_url, shopOrigin) : ''
+        }
+        cards.push({
+          slot,
+          kind: 'category',
+          category: displayName,
+          name: customName || displayName,
+          image_url: image,
+          href: '/products/category/' + categorySlug(displayName)
+        })
+      }
+    }
+    return c.json({ cards })
+  } catch (e) {
+    console.error('[shop-featured] list:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+app.get('/admin/shop-featured', requireAdmin, async (c) => {
+  try {
+    const cards = await readShopFeaturedCards(c.env.DB)
+    return c.json({ cards })
+  } catch (e) {
+    console.error('[admin/shop-featured] list:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+app.put('/admin/shop-featured', requireAdmin, async (c) => {
+  try {
+    await ensureShopFeaturedCardsSchema(c.env.DB)
+    const body = await c.req.json()
+    const input = Array.isArray(body.cards) ? body.cards : []
+    if (input.length > SHOP_FEATURED_SLOTS) {
+      return c.json({ error: 'too_many_cards' }, 400)
+    }
+    const meta = await listProductCategoryMeta(c.env.DB)
+    const metaKeys = new Set(meta.map((m) => categoryMatchKey(m.name)).filter(Boolean))
+    const now = toIso(new Date())
+    const statements = [c.env.DB.prepare('DELETE FROM shop_featured_cards')]
+    for (let i = 0; i < input.length; i++) {
+      const card = input[i] || {}
+      const kind = String(card.kind || '')
+      const refRaw = String(card.ref == null ? '' : card.ref).trim()
+      if (!refRaw) continue
+      if (kind !== 'product' && kind !== 'category') {
+        return c.json({ error: 'invalid_kind', slot: i }, 400)
+      }
+      let ref
+      if (kind === 'product') {
+        const pid = parseInt(refRaw, 10)
+        if (!Number.isFinite(pid) || pid <= 0) {
+          return c.json({ error: 'invalid_ref', slot: i }, 400)
+        }
+        const exists = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(pid).first()
+        if (!exists) {
+          return c.json({ error: 'product_not_found', slot: i }, 400)
+        }
+        ref = String(pid)
+      } else {
+        ref = normalizeCategoryLabel(refRaw)
+        if (!ref || !metaKeys.has(categoryMatchKey(ref))) {
+          return c.json({ error: 'category_not_found', slot: i }, 400)
+        }
+      }
+      const customName = clampSeoText(card.custom_name, 120) || null
+      const imageRaw = String(card.image_url || '').trim()
+      const imageUrl = imageRaw ? (ensureAbsoluteImageUrl(imageRaw, SHOP_ORIGIN_DEFAULT) || null) : null
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO shop_featured_cards (slot, kind, ref, custom_name, image_url, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).bind(i, kind, ref, customName, imageUrl, now, now)
+      )
+    }
+    await c.env.DB.batch(statements)
+    const cards = await readShopFeaturedCards(c.env.DB)
+    return c.json({ success: true, cards })
+  } catch (e) {
+    console.error('[admin/shop-featured] save:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
 // Get single product by ID or slug (public)
 app.get('/products/:id', async (c) => {
   try {
@@ -11852,6 +12080,211 @@ async function sendNewsletterCampaign(env, subject, html, draftId = null, sendAt
 }
 
 // ============================================================================
+// NEWSLETTER SCHEMA + WELCOME EMAIL
+// ============================================================================
+
+/** Create the newsletter tables if missing (self-healing; cheap to call per request). */
+async function ensureNewsletterSchema(db) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS newsletter_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      subject TEXT NOT NULL DEFAULT '',
+      html TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      scheduled_for TEXT,
+      sent_at TEXT,
+      recipients_count INTEGER,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS newsletter_unsub_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS newsletter_welcome (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      subject TEXT NOT NULL DEFAULT '',
+      html TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+}
+
+/** Load the singleton welcome-email config row (null when never saved). */
+async function getWelcomeEmailConfig(db) {
+  await ensureNewsletterSchema(db)
+  return db.prepare('SELECT id, subject, html, enabled, updated_at FROM newsletter_welcome WHERE id = 1').first()
+}
+
+/**
+ * Best-effort welcome email to a newly subscribed user. Never throws.
+ * Uses the same wrap/pipeline as newsletters, with a single-use unsubscribe link.
+ */
+async function sendWelcomeEmail(env, userId, email) {
+  try {
+    const cfg = await getWelcomeEmailConfig(env.DB)
+    if (!cfg || !Number(cfg.enabled) || !String(cfg.subject || '').trim() || !String(cfg.html || '').trim()) {
+      return { skipped: true }
+    }
+    const token = crypto.randomUUID().replace(/-/g, '')
+    const tokenExpiry = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+    try {
+      await env.DB.prepare(
+        'INSERT INTO newsletter_unsub_tokens (user_id, token, expires_at) VALUES (?, ?, ?)'
+      ).bind(userId, token, tokenExpiry).run()
+    } catch (tokenErr) {
+      console.error('[Welcome] Failed to create unsub token for', email, tokenErr)
+    }
+    const unsubscribeUrl = `https://dicebastion.com/unsubscribe?token=${token}`
+    const fullHtml = wrapNewsletterHtml(String(cfg.html), String(cfg.subject), unsubscribeUrl)
+    return await sendEmail(env, {
+      to: email,
+      subject: String(cfg.subject),
+      html: fullHtml,
+      text: htmlToPlainText(String(cfg.html)),
+      replyTo: env.MAILERSEND_REPLY_TO || env.MAILERSEND_FROM_EMAIL || 'hello@dicebastion.com',
+      emailType: 'welcome_email',
+      metadata: JSON.stringify({ campaign: 'welcome', userId })
+    })
+  } catch (e) {
+    console.error('[Welcome] send error:', e)
+    return { success: false, error: String(e) }
+  }
+}
+
+/**
+ * GET /admin/newsletter/welcome
+ * Returns the welcome-email config (defaults when never saved).
+ */
+app.get('/admin/newsletter/welcome', requireAdmin, async c => {
+  try {
+    const row = await getWelcomeEmailConfig(c.env.DB)
+    return c.json(row || { id: 1, subject: '', html: '', enabled: 1, updated_at: null })
+  } catch (e) {
+    console.error('[Newsletter] welcome get error:', e)
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+/**
+ * PUT /admin/newsletter/welcome
+ * Upserts the singleton welcome-email config. Body: any of { subject, html, enabled }.
+ */
+app.put('/admin/newsletter/welcome', requireAdmin, async c => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    await ensureNewsletterSchema(c.env.DB)
+    const subject = body.subject !== undefined ? String(body.subject) : null
+    const html = body.html !== undefined ? String(body.html) : null
+    const enabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : null
+    const existing = await c.env.DB.prepare('SELECT id FROM newsletter_welcome WHERE id = 1').first()
+    if (existing) {
+      const setClauses = []
+      const args = []
+      if (subject !== null) { setClauses.push('subject = ?'); args.push(subject) }
+      if (html !== null) { setClauses.push('html = ?'); args.push(html) }
+      if (enabled !== null) { setClauses.push('enabled = ?'); args.push(enabled) }
+      if (setClauses.length === 0) return c.json({ error: 'No fields to update' }, 400)
+      setClauses.push("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      args.push(1)
+      await c.env.DB.prepare(`UPDATE newsletter_welcome SET ${setClauses.join(', ')} WHERE id = ?`).bind(...args).run()
+    } else {
+      await c.env.DB.prepare(
+        'INSERT INTO newsletter_welcome (id, subject, html, enabled) VALUES (1, ?, ?, ?)'
+      ).bind(subject ?? '', html ?? '', enabled ?? 1).run()
+    }
+    const row = await c.env.DB.prepare('SELECT id, subject, html, enabled, updated_at FROM newsletter_welcome WHERE id = 1').first()
+    return c.json(row)
+  } catch (e) {
+    console.error('[Newsletter] welcome update error:', e)
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+/**
+ * POST /admin/newsletter/welcome/test-send
+ * Sends a single test copy of the configured welcome email. Body: { to }
+ */
+app.post('/admin/newsletter/welcome/test-send', requireAdmin, async c => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    const to = String(body.to || '').trim().toLowerCase()
+    if (!to || !EMAIL_RE.test(to)) {
+      return c.json({ error: 'A valid test recipient email is required.' }, 400)
+    }
+    const cfg = await getWelcomeEmailConfig(c.env.DB)
+    if (!cfg || !String(cfg.subject || '').trim() || !String(cfg.html || '').trim()) {
+      return c.json({ error: 'Configure and save the welcome email subject and body first.' }, 400)
+    }
+    const unsubscribeUrl = 'https://dicebastion.com/unsubscribe'
+    const fullHtml = wrapNewsletterHtml(String(cfg.html), String(cfg.subject), unsubscribeUrl)
+    const result = await sendEmail(c.env, {
+      to,
+      subject: `[TEST] ${cfg.subject}`,
+      html: fullHtml,
+      text: htmlToPlainText(String(cfg.html)),
+      replyTo: c.env.MAILERSEND_REPLY_TO || c.env.MAILERSEND_FROM_EMAIL || 'hello@dicebastion.com',
+      emailType: 'welcome_email_test',
+      metadata: JSON.stringify({ campaign: 'welcome-test', to })
+    })
+    if (result.success || result.skipped) {
+      return c.json({ success: true, to, skipped: !!result.skipped })
+    }
+    return c.json({ error: result.error || 'Send failed' }, 500)
+  } catch (e) {
+    console.error('[Newsletter] welcome test-send error:', e)
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+/**
+ * POST /admin/newsletter/welcome/send
+ * Manually sends the configured welcome email to specific addresses — for subscribers who
+ * joined before the welcome email was configured. Only existing, marketing-opted-in users
+ * are sent to. Body: { emails: string[] }
+ */
+app.post('/admin/newsletter/welcome/send', requireAdmin, async c => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    const emails = Array.isArray(body.emails) ? body.emails : []
+    if (emails.length === 0) return c.json({ error: 'emails array required' }, 400)
+    const cfg = await getWelcomeEmailConfig(c.env.DB)
+    if (!cfg || !String(cfg.subject || '').trim() || !String(cfg.html || '').trim()) {
+      return c.json({ error: 'Welcome email is not configured yet — save a subject and body first.' }, 400)
+    }
+    const results = []
+    for (const raw of emails.slice(0, 50)) {
+      const email = String(raw || '').trim().toLowerCase()
+      if (!EMAIL_RE.test(email)) { results.push({ email: String(raw || ''), status: 'invalid_email' }); continue }
+      const user = await c.env.DB.prepare('SELECT user_id FROM users WHERE LOWER(email) = LOWER(?)').bind(email).first()
+      if (!user) { results.push({ email, status: 'no_user' }); continue }
+      const prefs = await c.env.DB.prepare('SELECT marketing_emails FROM email_preferences WHERE user_id = ?').bind(user.user_id).first()
+      if (!prefs || Number(prefs.marketing_emails) !== 1) { results.push({ email, status: 'not_subscribed' }); continue }
+      const r = await sendWelcomeEmail(c.env, user.user_id, email)
+      const ok = r && (r.success || r.skipped)
+      results.push({
+        email,
+        status: ok ? (r.skipped ? 'skipped' : 'sent') : 'error',
+        ...(r && r.error ? { error: String(r.error).slice(0, 200) } : {})
+      })
+    }
+    return c.json({ success: true, results })
+  } catch (e) {
+    console.error('[Newsletter] welcome send error:', e)
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// ============================================================================
 // ADMIN NEWSLETTER DRAFTS CRUD
 // ============================================================================
 
@@ -12394,6 +12827,13 @@ app.post('/newsletter/subscribe', async c => {
           last_updated = excluded.last_updated
       `).bind(session.user_id, now, now).run()
 
+      // Newly subscribed: send the configured welcome email (best-effort, never blocks)
+      const userRow = await c.env.DB.prepare('SELECT email FROM users WHERE user_id = ?').bind(session.user_id).first()
+      if (userRow && userRow.email) {
+        const welcome = sendWelcomeEmail(c.env, session.user_id, userRow.email)
+        try { c.executionCtx.waitUntil(welcome) } catch (_) { await welcome }
+      }
+
       return c.json({ status: 'subscribed' })
     }
 
@@ -12430,6 +12870,10 @@ app.post('/newsletter/subscribe', async c => {
         consent_date = COALESCE(consent_date, excluded.consent_date),
         last_updated = excluded.last_updated
     `).bind(ident.id, now, now).run()
+
+    // New subscriber: send the configured welcome email (best-effort, never blocks)
+    const welcome = sendWelcomeEmail(c.env, ident.id, email)
+    try { c.executionCtx.waitUntil(welcome) } catch (_) { await welcome }
 
     return c.json({ status: 'subscribed', new_account: true })
   } catch (e) {
@@ -12475,6 +12919,7 @@ async function processScheduledNewsletters(env) {
   let failed = 0
 
   try {
+    await ensureNewsletterSchema(env.DB)
     // Widen window to 72 hours — anything within that range can be handed to
     // MailerSend's native send_at scheduling for precise delivery time.
     // Newsletters further than 72 h away are skipped until the cron run that

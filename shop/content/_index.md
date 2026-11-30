@@ -3,12 +3,16 @@ title: "Dice Bastion Shop - Gibraltar board games, trading cards and accessories
 description: "Shop board games, Magic: The Gathering (MTG), trading cards, and accessories in Gibraltar."
 ---
 
+<link rel="stylesheet" href="/lib/splide/splide.min.css">
 <div id="shop-app">
+  <!-- Featured products/categories (no heading; managed in admin Products tab) -->
+  <div id="featured-grid" class="product-grid featured-grid" hidden></div>
+
   <div class="shop-header">
     <h1>Welcome to the Dice Bastion Shop</h1>
-    <p>Browse our collection in Gibraltar: board games, <strong>Magic: The Gathering</strong> (MTG), trading cards, miniatures, dice, and gaming accessories. Local pickup and delivery available across Gibraltar.</p>
+    <p>Browse our collection in Gibraltar: board games, <strong>Magic: The Gathering</strong> (MTG), trading cards, miniatures, dice, and gaming accessories.</p>
   </div>
-  
+
   <!-- Search Bar -->
   <div class="search-container">
     <div class="search-input-wrapper">
@@ -295,6 +299,103 @@ color: rgb(var(--color-neutral-800));
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 2rem;
   margin: 2rem 0;
+}
+
+/* Featured products/categories: four cards at the very top, no heading */
+.featured-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.5rem;
+  margin: 0 0 2rem;
+}
+
+.featured-grid[hidden] {
+  display: none !important;
+}
+
+/* Splide carousel mode (slides laid out by the library) */
+.featured-grid.splide {
+  display: block;
+}
+
+.featured-grid .splide__slide {
+  display: flex;
+}
+
+.featured-grid .featured-card {
+  width: 100%;
+}
+
+.featured-grid.splide .splide__pagination {
+  margin: 0.75rem 0 0;
+}
+
+/* Sit flush against the site header while featured cards are shown */
+body.shop-home-featured header {
+  margin-bottom: 0;
+}
+
+body.shop-home-featured > .container {
+  padding-top: 0;
+}
+
+/* Featured cards: same card language as the catalogue, lifted with the primary tint */
+.product-card.featured-card {
+  background: linear-gradient(180deg, rgba(var(--color-primary-50), 0.8) 0%, rgb(var(--color-neutral)) 78%);
+  border-color: rgb(var(--color-primary-200));
+  box-shadow: 0 2px 10px rgba(var(--color-primary-100), 0.9);
+}
+
+.product-card.featured-card:hover {
+  border-color: rgb(var(--color-primary-400));
+  box-shadow: 0 10px 26px rgba(var(--color-primary-200), 0.95);
+}
+
+.featured-card-link:focus-visible {
+  outline: 2px solid rgb(var(--color-primary-500));
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+
+/* Short fade/slide when the product list is filtered */
+@keyframes shop-filter-fade {
+  from { opacity: 0.3; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.product-grid.filter-animate {
+  animation: shop-filter-fade 0.25s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product-grid.filter-animate {
+    animation: none;
+  }
+}
+
+.featured-card-name {
+  padding: 1rem 1.25rem 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: rgb(var(--color-primary-700));
+  line-height: 1.3;
+}
+
+.featured-card .product-image,
+.featured-card .product-image-placeholder {
+  height: 200px;
+  background: rgba(var(--color-primary-50), 0.65);
+}
+
+@media (max-width: 900px) {
+  .featured-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .featured-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .product-card-link {
@@ -787,6 +888,7 @@ color: rgb(var(--color-neutral-800));
 </style>
 
 <script src="/js/shopCategories.js"></script>
+<script src="/lib/splide/splide.min.js"></script>
 <script>
 // Shop initialization
 const API_BASE = 'https://dicebastion.com/api';
@@ -1360,6 +1462,128 @@ function bindProductGridActions() {
   });
 }
 
+// Featured products/categories cards at the top of the shop (set in admin Products tab)
+async function loadFeaturedCards() {
+  const grid = document.getElementById('featured-grid');
+  if (!grid) return;
+  try {
+    const res = await fetch(`${API_BASE}/shop-featured`);
+    if (!res.ok) throw new Error('shop_featured_http_' + res.status);
+    const data = await res.json();
+    renderFeaturedCards(Array.isArray(data.cards) ? data.cards : []);
+  } catch (error) {
+    console.error('Failed to load featured cards:', error);
+    grid.hidden = true;
+    grid.innerHTML = '';
+    document.body.classList.remove('shop-home-featured');
+  }
+}
+
+function featuredCardHtml(card) {
+  const nameHtml = escapeHtml(card.name || '');
+  let href;
+  let attrs;
+  if (card.kind === 'category') {
+    const cat = categoryDisplay(card.category || card.name || '');
+    href = card.href || categoryPath(cat);
+    attrs = `data-featured-kind="category" data-category="${escapeHtml(cat)}"`;
+  } else {
+    href = card.href || ('/products/' + encodeURIComponent(card.slug || ''));
+    attrs = `data-featured-kind="product" data-product-id="${parseInt(card.product_id, 10) || 0}" data-product-slug="${escapeHtml(card.slug || '')}"`;
+  }
+  return `
+<div class="product-card featured-card">
+    <a href="${escapeHtml(href)}" class="product-card-link featured-card-link" ${attrs}>
+      <div class="featured-card-name">${nameHtml}</div>
+      ${productImageHtml(card.image_url, nameHtml, 'product-image')}
+    </a>
+</div>
+  `;
+}
+
+let featuredSplide = null;
+
+// Basic carousel: 4 across on desktop, 2 on tablets, one swipeable row on mobiles
+function mountFeaturedSplide() {
+  const grid = document.getElementById('featured-grid');
+  if (!window.Splide || !grid) return;
+  if (featuredSplide) {
+    featuredSplide.destroy();
+    featuredSplide = null;
+  }
+  featuredSplide = new Splide('#featured-grid', {
+    type: 'slide',
+    perPage: 4,
+    perMove: 1,
+    gap: '1.5rem',
+    arrows: false,
+    pagination: false,
+    speed: 400,
+    breakpoints: {
+      900: { perPage: 2, gap: '1rem', pagination: true },
+      540: { perPage: 1, gap: '0.75rem', pagination: true, padding: { left: '0.25rem', right: '0.25rem' } }
+    }
+  });
+  featuredSplide.mount();
+}
+
+function renderFeaturedCards(cards) {
+  const grid = document.getElementById('featured-grid');
+  if (!grid) return;
+  const valid = (cards || []).filter(c => c && c.name && c.href);
+  if (!valid.length) {
+    grid.hidden = true;
+    grid.innerHTML = '';
+    document.body.classList.remove('shop-home-featured');
+    return;
+  }
+  const useSplide = !!window.Splide;
+  grid.classList.toggle('splide', useSplide);
+  if (useSplide) {
+    grid.innerHTML =
+      '<div class="splide__track"><ul class="splide__list">' +
+      valid.map(c => '<li class="splide__slide">' + featuredCardHtml(c) + '</li>').join('') +
+      '</ul></div>';
+  } else {
+    grid.innerHTML = valid.map(featuredCardHtml).join('');
+  }
+  grid.hidden = false;
+  document.body.classList.add('shop-home-featured');
+  if (useSplide) mountFeaturedSplide();
+}
+
+// Scroll past the category chips to the filtered products
+function scrollToProductGrid() {
+  const grid = document.getElementById('product-grid');
+  if (!grid) return;
+  grid.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+}
+
+// Same behaviour as the catalogue: product card opens the product modal, category card filters the shop
+function bindFeaturedGrid() {
+  const grid = document.getElementById('featured-grid');
+  if (!grid || grid.dataset.bound === '1') return;
+  grid.dataset.bound = '1';
+  grid.addEventListener('click', function (e) {
+    const link = e.target.closest('a.featured-card-link');
+    if (!link || !grid.contains(link)) return;
+    if (e.defaultPrevented) return;
+    if (e.button !== 0) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (link.dataset.featuredKind === 'category') {
+      filterByCategory(link.getAttribute('data-category') || null);
+      scrollToProductGrid();
+      return;
+    }
+    const pid = parseInt(link.getAttribute('data-product-id'), 10);
+    const slug = link.getAttribute('data-product-slug') || '';
+    if (Number.isFinite(pid) && pid > 0) {
+      showProductDetail(pid, slug);
+    }
+  });
+}
+
 // Load products from API
 async function loadProducts() {
   try {
@@ -1579,10 +1803,20 @@ function renderCategoryIntro() {
   el.hidden = !paragraphs.length;
 }
 
+// Very short fade/slide whenever the list is re-filtered
+function animateGridOnFilter() {
+  const grid = document.getElementById('product-grid');
+  if (!grid || prefersReducedMotion()) return;
+  grid.classList.remove('filter-animate');
+  void grid.offsetWidth;
+  grid.classList.add('filter-animate');
+}
+
 function applyFilters({ resetList = false } = {}) {
   if (resetList) visibleCount = PAGE_SIZE;
   renderCategoryIntro();
   renderProducts(getFilteredProducts());
+  animateGridOnFilter();
 }
 
 function prefersReducedMotion() {
@@ -2025,6 +2259,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   bindProductGridActions();
   bindCategoryFilter();
   bindInfiniteScroll();
+  bindFeaturedGrid();
 
   const searchInput = document.getElementById('search-input');
   if (searchInput) {
@@ -2034,7 +2269,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     closeProductModal();
   });
 
-  await loadProducts();
+  await Promise.all([loadProducts(), loadFeaturedCards()]);
   updateCartBadge();
 
   if (allProducts.length > 0) {
