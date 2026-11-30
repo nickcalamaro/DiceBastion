@@ -878,6 +878,17 @@ country: 'GB',
 onResponse: async function(type, body) {
 const t = String(type || '').toLowerCase();
 logShopPayment(t, body);
+const bodyCheckoutId = body && body.id ? String(body.id) : null;
+const bodyRef = body && body.checkout_reference ? String(body.checkout_reference) : null;
+const staleBody = !!((bodyCheckoutId && currentCheckoutId && bodyCheckoutId !== String(currentCheckoutId)) ||
+  (bodyRef && currentOrderNumber && bodyRef !== String(currentOrderNumber)));
+if (staleBody) {
+if (t === 'success') {
+window.location.href = '/order-confirmation?order=' + encodeURIComponent(currentOrderNumber)
+  + '&email=' + encodeURIComponent(orderData.email || '');
+}
+return;
+}
 if (t === 'auth-screen' || t === 'sent') {
 return;
 }
