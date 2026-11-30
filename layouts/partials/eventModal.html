@@ -374,13 +374,16 @@ function openEventModal(eventId, allEvents) {
   if (!event) return;
   
   const checkoutId = event.session_event_id || event.id;
+  const zone = /[zZ]$|[+-]\d{2}:\d{2}$/.test(String(event.event_datetime || '')) ? 'Europe/Gibraltar' : undefined;
   const datetime = new Date(event.event_datetime);
   const isFree = event.requires_purchase !== 1;
   
-  const dateStr = formatEventDate(datetime);
+  const dateStr = formatEventDate(datetime, zone);
   const timeStr = datetime.toLocaleTimeString('en-GB', { 
     hour: '2-digit', 
-    minute: '2-digit' 
+    minute: '2-digit',
+    hourCycle: 'h23',
+    ...(zone ? { timeZone: zone } : {})
   });
   
   let html = '';
@@ -461,10 +464,13 @@ function closeEventModal() {
   }
 }
 
-function formatEventDate(datetime) {
-  const weekday = datetime.toLocaleDateString('en-GB', { weekday: 'long' });
-  const day = datetime.getDate();
-  const month = datetime.toLocaleDateString('en-GB', { month: 'long' });
+function formatEventDate(datetime, timeZone) {
+  const zone = timeZone ? { timeZone } : {};
+  const weekday = datetime.toLocaleDateString('en-GB', { weekday: 'long', ...zone });
+  const day = timeZone
+    ? Number(new Intl.DateTimeFormat('en-GB', { day: 'numeric', timeZone }).format(datetime))
+    : datetime.getDate();
+  const month = datetime.toLocaleDateString('en-GB', { month: 'long', ...zone });
   const suffix = day > 3 && day < 21 ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] || 'th';
   return `${weekday} ${day}${suffix} ${month}`;
 }

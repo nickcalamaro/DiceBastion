@@ -142,6 +142,7 @@
       const data = await res.json();
       const event = data.event || data;
       
+      const zone = /[zZ]$|[+-]\d{2}:\d{2}$/.test(String(event.event_datetime || '')) ? 'Europe/Gibraltar' : undefined;
       const datetime = new Date(event.event_datetime);
       const isFree = event.requires_purchase !== 1;
       
@@ -149,12 +150,15 @@
         weekday: 'long', 
         year: 'numeric', 
         month: 'long', 
-        day: 'numeric' 
+        day: 'numeric',
+        ...(zone ? { timeZone: zone } : {})
       });
       
       const timeStr = datetime.toLocaleTimeString('en-GB', { 
         hour: '2-digit', 
-        minute: '2-digit' 
+        minute: '2-digit',
+        hourCycle: 'h23',
+        ...(zone ? { timeZone: zone } : {})
       });
       
       let html = '<div class="event-detail">';

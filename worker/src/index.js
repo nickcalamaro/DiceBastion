@@ -6043,6 +6043,66 @@ function eventRowForTicketEmail(ev) {
   return eventForEmail
 }
 
+function gibraltarOffsetLabel(date) {
+  const name = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Gibraltar',
+    timeZoneName: 'longOffset',
+    hour: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date).find(p => p.type === 'timeZoneName')?.value || ''
+  const match = name.match(/([+-])(\d{1,2})(?::(\d{2}))?/)
+  if (!match) return '+01:00'
+  return `${match[1]}${match[2].padStart(2, '0')}:${match[3] || '00'}`
+}
+
+/** Sessions are stored as UTC instants; one-off admin times are naive wall-clock values. */
+function formatPublicEventSchedule(dt, endTime) {
+  const raw = String(dt || '').trim()
+  if (!raw) return { dateStr: '', timeStr: '', startDateISO: '', endDateISO: '' }
+  const zoned = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)
+  const wall = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/)
+  const instant = zoned
+    ? new Date(raw)
+    : wall
+      ? new Date(Date.UTC(+wall[1], +wall[2] - 1, +wall[3], +wall[4], +wall[5], +(wall[6] || 0)))
+      : new Date(raw)
+  if (Number.isNaN(instant.getTime())) return { dateStr: '', timeStr: '', startDateISO: raw, endDateISO: '' }
+  const zone = zoned ? 'Europe/Gibraltar' : 'UTC'
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    weekday: 'long',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(instant)
+  const get = (type) => parts.find(p => p.type === type)?.value || ''
+  const monthName = instant.toLocaleDateString('en-GB', { month: 'long', timeZone: zone })
+  const datePart = `${get('year')}-${get('month')}-${get('day')}`
+  const timeStr = `${get('hour')}:${get('minute')}`
+  const offset = gibraltarOffsetLabel(instant)
+  const endClock = String(endTime || '').trim().slice(0, 5)
+  let endDateISO = `${datePart}T${endClock}:00${offset}`
+  if (!/^\d{2}:\d{2}$/.test(endClock)) {
+    const end = new Date(instant.getTime() + 4 * 60 * 60 * 1000)
+    const endParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(end)
+    const g = (type) => endParts.find(p => p.type === type)?.value || '00'
+    endDateISO = `${g('year')}-${g('month')}-${g('day')}T${g('hour')}:${g('minute')}:${g('second')}${gibraltarOffsetLabel(end)}`
+  }
+  return {
+    dateStr: `${get('weekday')}, ${Number(get('day'))} ${monthName} ${get('year')}`,
+    timeStr,
+    startDateISO: `${datePart}T${timeStr}:${get('second') || '00'}${offset}`,
+    endDateISO
+  }
+}
+
 /**
  * Generate an indexable SEO landing page for a shared event link.
  * Contains OG / Twitter / Schema.org metadata for rich previews,
@@ -6074,50 +6134,11 @@ function generateEventSeoPage(event) {
   const memberPriceLabel = memberPriceNum === 0 ? 'Free for members' : `£${memberPriceDisplay} members`;
   const organiserName = e(event.seo_organizer || event.organiser || 'Dice Bastion');
 
-  // Gibraltar timezone: CET (UTC+1) in winter, CEST (UTC+2) in summer
-  // DST runs from last Sunday of March to last Sunday of October
-  let tzOffset = '+01:00';
-  let startDateISO = dt;
-  let endDateISO = '';
-  if (dt) {
-    try {
-      const d = new Date(dt);
-      const year = d.getUTCFullYear();
-      // Last Sunday of March
-      const marchLast = new Date(Date.UTC(year, 2, 31));
-      marchLast.setUTCDate(31 - marchLast.getUTCDay());
-      // Last Sunday of October
-      const octLast = new Date(Date.UTC(year, 9, 31));
-      octLast.setUTCDate(31 - octLast.getUTCDay());
-      const isCEST = d >= marchLast && d < octLast;
-      tzOffset = isCEST ? '+02:00' : '+01:00';
-      // Append offset if the stored datetime doesn't already have one
-      if (!dt.includes('+') && !dt.includes('Z')) {
-        startDateISO = dt + tzOffset;
-      }
-      // Compute endDate from event date + end_time, or default to +4 hours
-      if (endTime) {
-        const datePart = dt.split('T')[0];
-        endDateISO = `${datePart}T${endTime}:00${tzOffset}`;
-      } else {
-        // Default: 4 hours after start
-        const endD = new Date(d.getTime() + 4 * 60 * 60 * 1000);
-        const pad = n => String(n).padStart(2, '0');
-        endDateISO = `${endD.getUTCFullYear()}-${pad(endD.getUTCMonth()+1)}-${pad(endD.getUTCDate())}T${pad(endD.getUTCHours())}:${pad(endD.getUTCMinutes())}:00${tzOffset}`;
-      }
-    } catch {}
-  }
-
-  // Format the date nicely for display
-  let dateStr = '';
-  let timeStr = '';
-  if (dt) {
-    try {
-      const d = new Date(dt);
-      dateStr = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-      timeStr = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
-    } catch {}
-  }
+  const schedule = formatPublicEventSchedule(dt, endTime);
+  const dateStr = schedule.dateStr;
+  const timeStr = schedule.timeStr;
+  const startDateISO = schedule.startDateISO || dt;
+  const endDateISO = schedule.endDateISO;
 
   // Build Google-compliant Event structured data (JSON-LD)
   // https://developers.google.com/search/docs/appearance/structured-data/event
@@ -6200,7 +6221,7 @@ function generateEventSeoPage(event) {
 <meta property="og:title" content="${title}"><meta property="og:description" content="${desc}">
 <meta property="og:image" content="${img}"><meta property="og:image:alt" content="${title}">
 <meta property="og:site_name" content="Dice Bastion">
-<meta property="event:start_time" content="${dt}"><meta property="event:location" content="${loc}">
+<meta property="event:start_time" content="${startDateISO}"><meta property="event:location" content="${loc}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}">
 <meta name="twitter:description" content="${desc}"><meta name="twitter:image" content="${img}">
 <meta name="twitter:image:alt" content="${title}">
@@ -6648,7 +6669,7 @@ app.get('/events/:slug', async c => {
         status: 200,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'public, max-age=300, s-maxage=600',
+          'Cache-Control': 'no-cache, must-revalidate',
         }
       })
     }

@@ -32,10 +32,17 @@
 <script>
 let allEvents = [];
 
-function formatEventDate(datetime) {
-  const weekday = datetime.toLocaleDateString('en-GB', { weekday: 'long' });
-  const day = datetime.getDate();
-  const month = datetime.toLocaleDateString('en-GB', { month: 'long' });
+function eventDisplayZone(datetimeStr) {
+  return /[zZ]$|[+-]\d{2}:\d{2}$/.test(String(datetimeStr || '')) ? 'Europe/Gibraltar' : undefined;
+}
+
+function formatEventDate(datetime, timeZone) {
+  const zone = timeZone ? { timeZone } : {};
+  const weekday = datetime.toLocaleDateString('en-GB', { weekday: 'long', ...zone });
+  const day = timeZone
+    ? Number(new Intl.DateTimeFormat('en-GB', { day: 'numeric', timeZone }).format(datetime))
+    : datetime.getDate();
+  const month = datetime.toLocaleDateString('en-GB', { month: 'long', ...zone });
   const suffix = day > 3 && day < 21 ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] || 'th';
   return `${weekday} ${day}${suffix} ${month}`;
 }
@@ -59,10 +66,11 @@ async function loadEvents() {
     allEvents.sort((a, b) => new Date(a.event_datetime) - new Date(b.event_datetime));
     
     grid.innerHTML = allEvents.map(event => {
+      const zone = eventDisplayZone(event.event_datetime);
       const datetime = new Date(event.event_datetime);
       const isFree = event.requires_purchase !== 1;
-      const dateStr = formatEventDate(datetime);
-      const timeStr = datetime.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      const dateStr = formatEventDate(datetime, zone);
+      const timeStr = datetime.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(zone ? { timeZone: zone } : {}) });
       
       return `
         <a href="/events/${event.slug}" class="event-card-link" data-event-id="${event.id}">
