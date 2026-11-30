@@ -15943,7 +15943,8 @@ app.post('/shop/checkout', async c => {
           deliveryMethod,
           promoCode: promoCodeSnap
         }),
-        redirectUrl: `${shopUrl(c.env)}/order-confirmation?order=${encodeURIComponent(orderNumber)}&email=${encodeURIComponent(checkoutEmail)}`
+        redirectUrl: `${shopUrl(c.env)}/order-confirmation?order=${encodeURIComponent(orderNumber)}&email=${encodeURIComponent(checkoutEmail)}`,
+        webhookUrl: `${siteUrl(c.env)}/api/webhooks/sumup`
       })
       if (!checkout?.id) return c.json({ error: 'sumup_checkout_failed' }, 502)
       checkoutId = checkout.id
