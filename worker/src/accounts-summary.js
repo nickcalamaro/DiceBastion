@@ -168,6 +168,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 
 const EXPENSE_LABELS = {
   event_costs: 'Event costs',
+  event_goods: 'Event costs',
   postage: 'Postage and delivery',
   packaging: 'Packaging',
   supplies: 'Supplies',
@@ -223,13 +224,16 @@ function blank(items, gap) {
 
 function expenseRows(pnl) {
   const rows = []
-  const eventGoods = Number(pnl.expenses.event_goods_pence) || 0
   const otherWriteOff = Number(pnl.expenses.stock_write_offs_pence) || 0
-  if (eventGoods) rows.push(['Goods for events', eventGoods])
+  // All event spending is one bucket: goods for events from imports, event costs, and event-tagged write-offs.
+  const eventCosts = (Number(pnl.expenses.event_goods_pence) || 0) +
+    (Number(pnl.expenses.event_write_offs_pence) || 0) +
+    (pnl.expenses.by_category || []).reduce((s, c) => s + (c.category === 'event_costs' ? Number(c.amount_pence) || 0 : 0), 0)
+  if (eventCosts) rows.push(['Event costs', eventCosts])
   if (otherWriteOff) rows.push(['Stock written off', otherWriteOff])
   rows.push(['Card processing fees', pnl.expenses.sumup_fees_pence])
   for (const category of pnl.expenses.by_category || []) {
-    if (category.category === 'event_goods') continue
+    if (category.category === 'event_goods' || category.category === 'event_costs') continue
     rows.push([EXPENSE_LABELS[category.category] || category.category, category.amount_pence])
   }
   if (pnl.expenses.supplier_bill_extras_pence) rows.push(['Carriage and other invoice costs', pnl.expenses.supplier_bill_extras_pence])
@@ -260,11 +264,11 @@ function profitAndLossPage(items, model) {
     amountRow(items, `${longDate(invoice.date)}  ${invoice.supplier}`, invoice.amount_pence, { indent: 24, size: 9, gap: 12 })
   }
   amountRow(items, 'Closing stock', -stock.closing_pence, { indent: 12 })
-  const eventGoods = Number(pnl.expenses.event_goods_pence) || 0
+  const eventCosts = (Number(pnl.expenses.event_goods_pence) || 0) + (Number(pnl.expenses.event_write_offs_pence) || 0)
   const otherWriteOff = Number(pnl.expenses.stock_write_offs_pence) || 0
-  if (eventGoods) amountRow(items, 'Goods for events, charged in expenses', -eventGoods, { indent: 12 })
-  if (otherWriteOff) amountRow(items, 'Other stock written off, charged in expenses', -otherWriteOff, { indent: 12 })
-  const bridge = (Number(stock.opening_pence) || 0) + (Number(stock.amount_pence) || 0) - (Number(stock.closing_pence) || 0) - eventGoods - otherWriteOff
+  if (eventCosts) amountRow(items, 'Event costs charged in expenses', -eventCosts, { indent: 12 })
+  if (otherWriteOff) amountRow(items, 'Stock written off, charged in expenses', -otherWriteOff, { indent: 12 })
+  const bridge = (Number(stock.opening_pence) || 0) + (Number(stock.amount_pence) || 0) - (Number(stock.closing_pence) || 0) - eventCosts - otherWriteOff
   const other = (Number(pnl.cost_of_goods_sold_pence) || 0) - bridge
   if (other) amountRow(items, 'Other stock movements', other, { indent: 12 })
   amountRow(items, 'Cost of goods sold', pnl.cost_of_goods_sold_pence, { bold: true, rule: true })

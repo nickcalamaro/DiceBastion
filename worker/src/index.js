@@ -7481,44 +7481,6 @@ app.post('/admin/stock/write-off', requireAdmin, requireAccountsOwner, async c =
   }
 })
 
-/** Link (or unlink) a manual write-off to an event. */
-app.put('/admin/stock/write-offs/:id', requireAdmin, requireAccountsOwner, async c => {
-  try {
-    const id = parseInt(c.req.param('id'), 10)
-    if (!id) return c.json({ error: 'invalid_id' }, 400)
-    const body = await c.req.json().catch(() => ({}))
-    if (body.event_id === undefined) return c.json({ error: 'invalid_event_id', message: 'Send event_id to link, or null to unlink.' }, 400)
-    await ensureLedgerSchema(c.env.DB)
-    const movement = await c.env.DB.prepare(`
-      SELECT id, reason FROM stock_movements WHERE id = ? AND movement_type = 'write_off'
-    `).bind(id).first()
-    if (!movement) return c.json({ error: 'write_off_not_found' }, 404)
-    if (String(movement.reason || '').startsWith('Event use')) {
-      return c.json({
-        error: 'event_write_off',
-        message: 'Event use write-offs come from a receipt import. Link the expense on that import line instead.'
-      }, 400)
-    }
-    let eventId = null
-    if (body.event_id !== null && String(body.event_id) !== '') {
-      eventId = parseInt(body.event_id, 10)
-      if (!eventId || eventId <= 0) return c.json({ error: 'invalid_event_id' }, 400)
-      const ev = await c.env.DB.prepare('SELECT event_id, event_name FROM events WHERE event_id = ?').bind(eventId).first()
-      if (!ev) return c.json({ error: 'event_not_found' }, 404)
-    }
-    await c.env.DB.prepare('UPDATE stock_movements SET event_id = ? WHERE id = ?').bind(eventId, id).run()
-    const updated = await c.env.DB.prepare(`
-      SELECT sm.id, sm.event_id, e.event_name
-      FROM stock_movements sm LEFT JOIN events e ON e.event_id = sm.event_id
-      WHERE sm.id = ?
-    `).bind(id).first()
-    return c.json({ success: true, write_off: updated })
-  } catch (e) {
-    console.error('[stock/write-offs PUT] ERROR:', e)
-    return c.json({ error: 'internal_error' }, 500)
-  }
-})
-
 /** Undo a manual write-off: the items go back into stock (and their batch) and the movement is removed. */
 app.post('/admin/stock/write-offs/:id/undo', requireAdmin, requireAccountsOwner, async c => {
   try {
@@ -7682,10 +7644,6 @@ function parseExpenseBody(body, partial) {
     if (out.amount_pence == null) return { error: 'invalid_amount' }
   }
   if (!partial || body.description !== undefined) out.description = ledgerText(body.description, 500)
-  if (!partial || body.event_id !== undefined) {
-    const ev = parseInt(body.event_id, 10)
-    out.event_id = ev > 0 ? ev : null
-  }
   if (!partial || body.paid_date !== undefined) {
     const paid = ledgerPaid(body)
     if (paid.error) return paid
@@ -7708,34 +7666,24 @@ app.get('/admin/finance/expenses', requireAdmin, requireAccountsOwner, async c =
   try {
     await ensureLedgerSchema(c.env.DB)
     const { results } = await c.env.DB.prepare(`
-      SELECT be.*, e.event_name
+      SELECT be.*
       FROM business_expenses be
-      LEFT JOIN events e ON e.event_id = be.event_id
       ORDER BY be.expense_date DESC, be.id DESC
       LIMIT 500
-    `).all()
-    const { results: events } = await c.env.DB.prepare(`
-      SELECT event_id, event_name, event_datetime
-      FROM events
-      WHERE event_datetime >= date('now', '-400 days')
-        AND ${paidTicketEventSql()}
-      ORDER BY event_datetime DESC
-      LIMIT 300
     `).all()
     // Manual write-offs (event use lines already appear as event_goods expenses from their import)
     const { results: writeOffs } = await c.env.DB.prepare(`
       SELECT sm.id, sm.product_id, p.name AS product_name, sm.quantity, sm.unit_cost_pence,
              sm.quantity * sm.unit_cost_pence AS cost_pence, sm.occurred_at, sm.reason, sm.lot_id,
-             sm.event_id, e.event_name
+             sm.tag
       FROM stock_movements sm
       LEFT JOIN products p ON p.id = sm.product_id
-      LEFT JOIN events e ON e.event_id = sm.event_id
       WHERE sm.movement_type = 'write_off'
         AND sm.reason NOT LIKE 'Event use%'
       ORDER BY sm.id DESC
       LIMIT 200
     `).all()
-    return c.json({ expenses: results || [], events: events || [], write_offs: writeOffs || [], categories: EXPENSE_CATEGORIES })
+    return c.json({ expenses: results || [], write_offs: writeOffs || [], categories: EXPENSE_CATEGORIES })
   } catch (e) {
     console.error('[finance/expenses] ERROR:', e)
     return c.json({ error: 'internal_error' }, 500)
@@ -7748,9 +7696,9 @@ app.post('/admin/finance/expenses', requireAdmin, requireAccountsOwner, async c 
     const parsed = parseExpenseBody(await c.req.json().catch(() => ({})), false)
     if (parsed.error) return c.json(parsed, 400)
     const row = await c.env.DB.prepare(`
-      INSERT INTO business_expenses (expense_date, category, event_id, description, amount_pence, paid_date, paid_from, receipt_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-    `).bind(parsed.expense_date, parsed.category, parsed.event_id, parsed.description, parsed.amount_pence, parsed.paid_date, parsed.paid_from, parsed.receipt_key || null).first()
+      INSERT INTO business_expenses (expense_date, category, description, amount_pence, paid_date, paid_from, receipt_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+    `).bind(parsed.expense_date, parsed.category, parsed.description, parsed.amount_pence, parsed.paid_date, parsed.paid_from, parsed.receipt_key || null).first()
     return c.json({ success: true, id: row.id })
   } catch (e) {
     console.error('[finance/expenses POST] ERROR:', e)
@@ -7764,14 +7712,8 @@ app.put('/admin/finance/expenses/:id', requireAdmin, requireAccountsOwner, async
     const id = parseInt(c.req.param('id'), 10)
     const existing = await c.env.DB.prepare('SELECT import_line_id FROM business_expenses WHERE id = ?').bind(id).first()
     if (!existing) return c.json({ error: 'expense_not_found' }, 404)
-    const body = await c.req.json().catch(() => ({}))
-    if (existing.import_line_id) {
-      // Import lines can only be linked to an event, not edited otherwise.
-      if (Object.keys(body).some(k => k !== 'event_id')) {
-        return c.json({ error: 'expense_from_import', message: 'This expense comes from goods for events on an import. Remove that import line to change it.' }, 400)
-      }
-    }
-    const parsed = parseExpenseBody(body, true)
+    if (existing.import_line_id) return c.json({ error: 'expense_from_import', message: 'This expense comes from goods for events on an import. Remove that import line to change it.' }, 400)
+    const parsed = parseExpenseBody(await c.req.json().catch(() => ({})), true)
     if (parsed.error) return c.json(parsed, 400)
     const cols = Object.keys(parsed)
     if (!cols.length) return c.json({ error: 'no_fields_to_update' }, 400)

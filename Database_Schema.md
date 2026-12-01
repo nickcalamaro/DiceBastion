@@ -167,16 +167,15 @@ CREATE TABLE stock_movements (
   unit_cost_pence INTEGER NOT NULL DEFAULT 0,
   occurred_at TEXT NOT NULL,
   reason TEXT,
-  event_id INTEGER
+  tag TEXT
 );
 -- movement_type: 'sale' (from decrementOrderStock, FIFO oldest batch first) | 'write_off'.
 -- lot_id NULL + reason 'no_cost_batch': sold with no batch left, recorded at zero cost.
--- event_id: set on write_off movements linked to an event (goods used for that event).
+-- tag: write-off bucket — 'events' | 'damaged_goods' | 'lost' | 'prizes' | 'other'. No per-event linking.
 CREATE TABLE business_expenses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   expense_date TEXT NOT NULL,
   category TEXT NOT NULL,
-  event_id INTEGER,
   description TEXT,
   amount_pence INTEGER NOT NULL,
   paid_date TEXT,

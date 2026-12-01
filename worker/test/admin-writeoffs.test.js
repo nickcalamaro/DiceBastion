@@ -1,5 +1,6 @@
 import { expect, test, describe, beforeAll } from 'vitest'
 import { env, SELF } from 'cloudflare:test'
+import { buildPnl } from '../src/shop-ledger.js'
 
 const SESSION_TOKEN = 'test-owner-session-token'
 const OWNER_EMAIL = 'ncalamaro@gmail.com'
@@ -146,6 +147,45 @@ beforeAll(async () => {
   await env.DB.prepare(
     "INSERT OR IGNORE INTO events (event_id, event_name, event_datetime, membership_price, non_membership_price) VALUES (10, 'Friday Night Magic Draft', '2026-11-27T18:00:00.000Z', 300, 500)"
   ).run()
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO events (event_id, event_name, event_datetime, membership_price, non_membership_price) VALUES (20, 'Board Game Open Day', '2026-11-15T13:00:00.000Z', 0, 0)"
+  ).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_number TEXT, email TEXT, name TEXT, status TEXT,
+      subtotal INTEGER, tax INTEGER, shipping INTEGER, total INTEGER, currency TEXT DEFAULT 'GBP',
+      payment_status TEXT, payment_method TEXT, sale_channel TEXT,
+      credit_applied_pence INTEGER NOT NULL DEFAULT 0,
+      delivery_status TEXT DEFAULT 'undelivered', pay_later INTEGER DEFAULT 0, delivered_at TEXT,
+      created_at TEXT, updated_at TEXT, completed_at TEXT
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS order_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER, product_id INTEGER, product_name TEXT,
+      quantity INTEGER, unit_price INTEGER, subtotal INTEGER
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transaction_type TEXT, order_ref TEXT, amount TEXT, currency TEXT,
+      payment_status TEXT, payment_method TEXT, sumup_transaction_code TEXT,
+      credit_applied_pence INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT, updated_at TEXT
+    )
+  `).run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS finance_settings (key TEXT PRIMARY KEY, value TEXT)').run()
+  await env.DB.prepare("INSERT OR IGNORE INTO finance_settings (key, value) VALUES ('books_start_date', '2026-01-01')").run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS memberships (id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT, plan TEXT)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS supplier_bills (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT, bill_date TEXT, reference TEXT, total_pence INTEGER, paid_date TEXT, paid_from TEXT)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS sumup_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, transaction_code TEXT, fee_pence INTEGER, amount_pence INTEGER)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS store_credit_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_type TEXT, delta_pence INTEGER, created_at TEXT)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS stock_import_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT, received_date TEXT, reference TEXT, receipt_url TEXT, receipt_key TEXT, paid_date TEXT, paid_from TEXT, supplier_bill_id INTEGER, invoice_currency TEXT, settlement_amount_pence INTEGER, foreign_goods_total_minor INTEGER)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS stock_import_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, product_id INTEGER, ean TEXT, name TEXT, quantity INTEGER, unit_cost_pence INTEGER, entry_method TEXT, lot_id INTEGER, disposition TEXT, child_disposition TEXT, split_child_disposition TEXT, bundle_name TEXT, bundle_ean TEXT, bundle_quantity INTEGER, opens_existing_stock INTEGER, unit_foreign_minor INTEGER)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS owner_movements (id INTEGER PRIMARY KEY AUTOINCREMENT, movement_date TEXT, type TEXT, account TEXT, amount_pence INTEGER, notes TEXT)').run()
   await env.DB.prepare(
     "INSERT OR IGNORE INTO products (id, name, stock_quantity, cost_tracked, updated_at) VALUES (2000, 'Test Play Booster', 5, 1, '2026-11-01T00:00:00.000Z')"
   ).run()
@@ -332,6 +372,46 @@ describe('write-off event linking', () => {
     }))
     expect(unlink.status).toBe(200)
     expect((await env.DB.prepare('SELECT event_id FROM business_expenses WHERE id = 100').first()).event_id).toBeNull()
+  })
+
+  test('GET /admin/finance/expenses event picker includes free events', async () => {
+    const response = await getExpenses()
+    const data = await response.json()
+    const free = data.events.find(e => Number(e.event_id) === 20)
+    expect(free).toBeTruthy()
+    expect(free.event_name).toBe('Board Game Open Day')
+  })
+})
+
+describe('buildPnl attributes costs to free events', () => {
+  test('expense and write-off linked to a free event count against that event', async () => {
+    await env.DB.prepare(
+      "INSERT INTO business_expenses (expense_date, category, description, amount_pence, event_id) VALUES ('2026-11-15', 'event_costs', 'Marketing banner', 5000, 20)"
+    ).run()
+    await env.DB.prepare(`
+      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-15T12:00:00.000Z', 'Marketing freebies', 20)
+    `).run()
+    await env.DB.prepare(
+      "INSERT INTO business_expenses (expense_date, category, description, amount_pence, event_id) VALUES ('2026-11-27', 'event_costs', 'Prizes', 2000, 10)"
+    ).run()
+
+    const pnl = await buildPnl(env.DB, '2026-11-01', '2026-12-01')
+    const free = pnl.events.find(e => Number(e.event_id) === 20)
+    expect(free).toBeTruthy()
+    expect(free.name).toBe('Board Game Open Day')
+    expect(Number(free.cost_pence)).toBe(5600)
+    expect(Number(free.profit_pence)).toBe(-5600)
+    expect(Number(free.tickets)).toBe(0)
+
+    const paid = pnl.events.find(e => Number(e.event_id) === 10)
+    expect(paid).toBeTruthy()
+    expect(Number(paid.cost_pence)).toBe(2000)
+
+    // Totals still count the costs once each (28033 is setup expense 100, 3035 is setup movement 47)
+    const writeOffPence = Number(pnl.expenses.stock_write_offs_pence)
+    expect(writeOffPence).toBe(3035 + 600)
+    expect(Number(pnl.expenses.total_pence)).toBe(28033 + 5000 + 2000 + 3035 + 600)
   })
 })
 

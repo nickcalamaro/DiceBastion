@@ -121,13 +121,12 @@ const SCHEMA_STATEMENTS = [
     unit_cost_pence INTEGER NOT NULL DEFAULT 0,
     occurred_at TEXT NOT NULL,
     reason TEXT,
-    event_id INTEGER
+    tag TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS business_expenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     expense_date TEXT NOT NULL,
     category TEXT NOT NULL,
-    event_id INTEGER,
     description TEXT,
     amount_pence INTEGER NOT NULL,
     paid_date TEXT,
@@ -260,7 +259,7 @@ export async function ensureLedgerSchema(db) {
     ['stock_import_sessions', 'receipt_key', 'TEXT'],
     ['business_expenses', 'receipt_key', 'TEXT'],
     ['business_expenses', 'import_line_id', 'INTEGER'],
-    ['stock_movements', 'event_id', 'INTEGER'],
+    ['stock_movements', 'tag', 'TEXT'],
     ['transactions', 'payment_method', 'TEXT']
   ]
   for (const [table, col, type] of ledgerAlters) {
@@ -340,7 +339,7 @@ export async function getBooksStartDate(db) {
  */
 export async function consumeFifo(db, {
   productId, quantity, movementType = 'sale', orderId = null, orderItemId = null, reason = null, occurredAt,
-  receivedOnOrBefore = null, recordUncosted = true, eventId = null
+  receivedOnOrBefore = null, recordUncosted = true, tag = null
 }) {
   const when = occurredAt || new Date().toISOString()
   let remaining = Math.max(0, Number(quantity) || 0)
@@ -366,18 +365,18 @@ export async function consumeFifo(db, {
     if (!Number(upd.meta?.changes ?? 0)) continue
 
     await db.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, tag)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(productId, lot.id, orderId, orderItemId, movementType, take, Number(lot.unit_cost_pence), when, reason, eventId).run()
+    `).bind(productId, lot.id, orderId, orderItemId, movementType, take, Number(lot.unit_cost_pence), when, reason, tag).run()
     totalCost += take * Number(lot.unit_cost_pence)
     remaining -= take
   }
 
   if (remaining > 0 && recordUncosted) {
     await db.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, tag)
       VALUES (?, NULL, ?, ?, ?, ?, 0, ?, 'no_cost_batch', ?)
-    `).bind(productId, orderId, orderItemId, movementType, remaining, when, eventId).run()
+    `).bind(productId, orderId, orderItemId, movementType, remaining, when, tag).run()
   }
   return totalCost
 }
@@ -546,22 +545,18 @@ export async function receiveStock(db, input) {
   return { lot_id: lot.id, supplier_bill_id: billId }
 }
 
-/** Removes units from stock (damaged, lost, used for an event) at FIFO cost. event_id optionally links the write-off to an event. */
+/** Tags for write-off movements. They bucket the cost in the accounts; no per-event linking. */
+export const WRITE_OFF_TAGS = ['events', 'damaged_goods', 'lost', 'prizes', 'other']
+
+/** Removes units from stock (damaged, lost, used for events) at FIFO cost, tagged by reason bucket. */
 export async function writeOffStock(db, input) {
   await ensureLedgerSchema(db)
   const productId = parseInt(input.product_id, 10)
   const quantity = parseInt(input.quantity, 10)
   const reason = String(input.reason || '').trim().slice(0, 300) || 'Written off'
+  const tag = WRITE_OFF_TAGS.includes(input.tag) ? input.tag : 'other'
   if (!productId || productId <= 0) return { error: 'invalid_product_id' }
   if (!quantity || quantity <= 0) return { error: 'invalid_quantity' }
-
-  let eventId = null
-  if (input.event_id !== undefined && input.event_id !== null && String(input.event_id) !== '') {
-    eventId = parseInt(input.event_id, 10)
-    if (!eventId || eventId <= 0) return { error: 'invalid_event_id' }
-    const ev = await db.prepare('SELECT event_id FROM events WHERE event_id = ?').bind(eventId).first()
-    if (!ev) return { error: 'event_not_found' }
-  }
 
   const product = await db.prepare('SELECT id, cost_tracked FROM products WHERE id = ?').bind(productId).first()
   if (!product) return { error: 'product_not_found' }
@@ -576,8 +571,8 @@ export async function writeOffStock(db, input) {
   const occurredAt = parseLedgerDate(input.date)
     ? `${input.date}T12:00:00.000Z`
     : new Date().toISOString()
-  const cost = await consumeFifo(db, { productId, quantity, movementType: 'write_off', reason, occurredAt, eventId })
-  return { cost_pence: cost, event_id: eventId }
+  const cost = await consumeFifo(db, { productId, quantity, movementType: 'write_off', reason, occurredAt, tag })
+  return { cost_pence: cost, tag }
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1114,7 @@ export async function addImportLine(db, sessionId, input) {
       product_id: product.id,
       quantity,
       reason: 'Event use',
+      tag: 'events',
       date: session.received_date
     })
     if (writeOff.error) return writeOff
@@ -1465,15 +1461,10 @@ export async function loadSumUpFeeContext(db, codes) {
 // Income: shop sales with recorded cost, and event tickets
 // ---------------------------------------------------------------------------
 
-/** Event charges a ticket. The member price may be zero. */
+/** Event charges a ticket. The member price may be zero. Free events can still carry costs (marketing use). */
 export function paidTicketEventSql(alias = '') {
   const p = alias ? `${alias}.` : ''
   return `(IFNULL(${p}membership_price, 0) > 0 OR IFNULL(${p}non_membership_price, 0) > 0)`
-}
-
-function isPaidTicketEvent(event) {
-  if (!event) return false
-  return Number(event.membership_price) > 0 || Number(event.non_membership_price) > 0
 }
 
 function poundsToPence(value) {
@@ -1653,9 +1644,9 @@ async function applyFees(db, income) {
 
 async function collectMovements(db, from, to) {
   const { results } = await db.prepare(`
-    SELECT sm.product_id, sm.movement_type, sm.reason, sm.lot_id, sm.event_id,
+    SELECT sm.product_id, sm.movement_type, sm.reason, sm.lot_id, sm.tag,
            SUM(sm.quantity) AS quantity, SUM(sm.quantity * sm.unit_cost_pence) AS cost_pence,
-           SUM(CASE WHEN sm.movement_type = 'write_off' AND sm.reason LIKE 'Event use%' THEN sm.quantity * sm.unit_cost_pence ELSE 0 END) AS event_cost_pence,
+           SUM(CASE WHEN sm.movement_type = 'write_off' AND (sm.tag = 'events' OR sm.reason LIKE 'Event use%') THEN sm.quantity * sm.unit_cost_pence ELSE 0 END) AS event_cost_pence,
            p.name AS product_name
     FROM stock_movements sm
     LEFT JOIN orders o ON o.id = sm.order_id
@@ -1663,17 +1654,16 @@ async function collectMovements(db, from, to) {
     WHERE ${movementRecognisedAtSql('sm', 'o')} IS NOT NULL
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) >= ?
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) <= ?
-    GROUP BY sm.product_id, sm.movement_type, sm.lot_id IS NULL, sm.event_id
+    GROUP BY sm.product_id, sm.movement_type, sm.lot_id IS NULL, sm.tag
   `).bind(from, to).all()
   return results || []
 }
 
 async function collectExpenses(db, from, to) {
   const { results } = await db.prepare(`
-    SELECT be.id, be.expense_date, be.category, be.event_id, be.description, be.amount_pence,
-           be.paid_date, be.paid_from, e.event_name
+    SELECT be.id, be.expense_date, be.category, be.description, be.amount_pence,
+           be.paid_date, be.paid_from
     FROM business_expenses be
-    LEFT JOIN events e ON e.event_id = be.event_id
     WHERE be.expense_date >= ? AND be.expense_date <= ?
   `).bind(from, to).all()
   return results || []
@@ -1757,11 +1747,11 @@ export async function buildPnl(db, from, to) {
   }
   let cogsPence = 0
   let writeOffPence = 0
+  // Manual write-offs tagged 'events' are charged to the event costs bucket, not "Stock written off".
+  // Import event-use movements are excluded from write-offs because their cost sits in the event_goods expense.
+  let eventWriteOffPence = 0
   let uncostedUnits = 0
   const writeOffs = new Map()
-  // Manual write-offs linked to an event: their cost also counts against that event.
-  // 'Event use' movements are attributed through their import expense instead.
-  const linkedEventWriteOffs = []
   for (const m of movements) {
     const cost = Number(m.cost_pence) || 0
     if (m.movement_type === 'sale') {
@@ -1773,15 +1763,14 @@ export async function buildPnl(db, from, to) {
       }
       cogsPence += cost
     } else if (m.movement_type === 'write_off') {
+      // Event-tagged write-offs from imports are charged as event_goods expenses instead.
       const eventCost = Number(m.event_cost_pence) || 0
       writeOffPence += cost - eventCost
-      const prev = writeOffs.get(m.product_id) || { product_id: m.product_id, name: m.product_name, units: 0, cost_pence: 0 }
+      if (m.tag === 'events' && !String(m.reason || '').startsWith('Event use')) eventWriteOffPence += cost
+      const prev = writeOffs.get(m.product_id) || { product_id: m.product_id, name: m.product_name, units: 0, cost_pence: 0, tag: m.tag || 'other' }
       prev.units += Number(m.quantity) || 0
       prev.cost_pence += cost - eventCost
       if (prev.cost_pence > 0) writeOffs.set(m.product_id, prev)
-      if (m.event_id && !String(m.reason || '').startsWith('Event use')) {
-        linkedEventWriteOffs.push({ event_id: Number(m.event_id), cost })
-      }
     }
   }
 
@@ -1791,12 +1780,9 @@ export async function buildPnl(db, from, to) {
   const shopFees = income.shopOrders.reduce((s, o) => s + (o.fee_pence || 0), 0)
   const ticketFees = income.tickets.reduce((s, t) => s + (t.fee_pence || 0), 0)
 
-  // Per event: ticket revenue, fees and linked expenses
-  const names = await eventNames(db, [
-    ...income.tickets.map(t => t.event_id),
-    ...expenses.map(e => e.event_id),
-    ...linkedEventWriteOffs.map(w => w.event_id)
-  ])
+  // Per event: ticket revenue and fees only. Expenses and write-offs are bucketed by
+  // category/tag, not linked to a specific event.
+  const names = await eventNames(db, income.tickets.map(t => t.event_id))
   const events = new Map()
   const eventRow = (id) => {
     const key = id || 0
@@ -1825,10 +1811,6 @@ export async function buildPnl(db, from, to) {
   for (const e of expenses) {
     const amt = Number(e.amount_pence) || 0
     expenseByCategory.set(e.category, (expenseByCategory.get(e.category) || 0) + amt)
-    if (e.event_id && isPaidTicketEvent(names.get(Number(e.event_id)))) eventRow(e.event_id).cost_pence += amt
-  }
-  for (const w of linkedEventWriteOffs) {
-    if (isPaidTicketEvent(names.get(Number(w.event_id)))) eventRow(w.event_id).cost_pence += w.cost
   }
   const expensesPence = expenses.reduce((s, e) => s + (Number(e.amount_pence) || 0), 0)
   const eventGoodsPence = expenses.reduce((s, e) => s + (e.category === 'event_goods' ? Number(e.amount_pence) || 0 : 0), 0)
@@ -1838,7 +1820,7 @@ export async function buildPnl(db, from, to) {
   const grossProfitPence = revenuePence - cogsPence
   const feesPence = shopFees + ticketFees
   const creditIssuedPence = creditIssued.buyback_pence + creditIssued.adjustment_pence
-  const netProfitPence = grossProfitPence - feesPence - writeOffPence - expensesPence - billExtrasPence - creditIssuedPence
+  const netProfitPence = grossProfitPence - feesPence - writeOffPence - eventWriteOffPence - expensesPence - billExtrasPence - creditIssuedPence
 
   return {
     from,
@@ -1858,12 +1840,13 @@ export async function buildPnl(db, from, to) {
       sumup_fees_shop_pence: shopFees,
       sumup_fees_events_pence: ticketFees,
       stock_write_offs_pence: writeOffPence,
+      event_write_offs_pence: eventWriteOffPence,
       event_goods_pence: eventGoodsPence,
       by_category: [...expenseByCategory.entries()].map(([category, amount_pence]) => ({ category, amount_pence })),
       supplier_bill_extras_pence: billExtrasPence,
       card_buyback_credit_pence: creditIssued.buyback_pence,
       store_credit_adjustments_pence: creditIssued.adjustment_pence,
-      total_pence: feesPence + writeOffPence + expensesPence + billExtrasPence + creditIssuedPence
+      total_pence: feesPence + writeOffPence + eventWriteOffPence + expensesPence + billExtrasPence + creditIssuedPence
     },
     store_credit_redeemed_pence: income.shopOrders.reduce((s, o) => s + (o.credit_pence || 0), 0)
       + income.tickets.reduce((s, t) => s + (t.credit_pence || 0), 0),

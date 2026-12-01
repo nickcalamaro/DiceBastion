@@ -7,7 +7,7 @@
 (function (global) {
   const EXPENSE_LABELS = {
     event_costs: 'Event costs',
-    event_goods: 'Goods for events',
+    event_goods: 'Event costs',
     postage: 'Postage and delivery',
     packaging: 'Packaging',
     supplies: 'Supplies',
@@ -55,7 +55,6 @@
   let bills = [];
   let expenses = [];
   let writeOffs = [];
-  let events = [];
   let sessions = [];
   let openSessionId = null;
   let sessionLines = [];
@@ -190,21 +189,20 @@
       '</div>';
   }
 
-  function eventOptionsHtml(selectedId) {
-    return '<option value="">Not linked to an event</option>' + events.map(function (e) {
-      return '<option value="' + e.event_id + '"' + (Number(selectedId) === Number(e.event_id) ? ' selected' : '') + '>' +
-        esc(e.event_name) + ' (' + esc(formatDate(e.event_datetime)) + ')</option>';
-    }).join('');
-  }
+  const WRITE_OFF_TAGS = [
+    ['events', 'Events'],
+    ['damaged_goods', 'Damaged goods'],
+    ['lost', 'Lost'],
+    ['prizes', 'Prizes'],
+    ['other', 'Other']
+  ];
+  const WRITE_OFF_TAG_LABELS = {};
+  WRITE_OFF_TAGS.forEach(function (pair) { WRITE_OFF_TAG_LABELS[pair[0]] = pair[1]; });
 
-  async function ensureEventsLoaded() {
-    if (events.length) return;
-    try {
-      const d = await api('/admin/finance/expenses');
-      events = d.events || [];
-    } catch (e) {
-      events = [];
-    }
+  function writeOffTagOptionsHtml(selected) {
+    return WRITE_OFF_TAGS.map(function (pair) {
+      return '<option value="' + pair[0] + '"' + (pair[0] === selected ? ' selected' : '') + '>' + pair[1] + '</option>';
+    }).join('');
   }
 
   function statusText(paidDate, paidFrom) {
@@ -257,12 +255,14 @@
     rows += statementRow('Gross profit', d.gross_profit_pence, { total: true, note: 'margin ' + pct(d.gross_margin) });
     rows += statementHeading('Expenses');
     rows += statementRow('SumUp fees', -d.expenses.sumup_fees_pence, { indent: true, note: feeNote });
-    const eventGoods = d.expenses.event_goods_pence || 0;
+    // All event spending is one bucket: goods for events from imports, event costs, and event-tagged write-offs.
+    const eventCosts = (d.expenses.event_goods_pence || 0) + (d.expenses.event_write_offs_pence || 0) +
+      (d.expenses.by_category || []).reduce(function (s, c) { return s + (c.category === 'event_costs' ? Number(c.amount_pence) || 0 : 0); }, 0);
     const discarded = d.expenses.stock_write_offs_pence || 0;
-    if (eventGoods) rows += statementRow('Goods for events', -eventGoods, { indent: true });
+    if (eventCosts) rows += statementRow('Event costs', -eventCosts, { indent: true });
     if (discarded) rows += statementRow('Stock written off', -discarded, { indent: true });
     d.expenses.by_category.forEach(function (c) {
-      if (c.category === 'event_goods') return;
+      if (c.category === 'event_goods' || c.category === 'event_costs') return;
       rows += statementRow(EXPENSE_LABELS[c.category] || c.category, -c.amount_pence, { indent: true });
     });
     if (d.expenses.supplier_bill_extras_pence) {
@@ -338,12 +338,13 @@
     rows.push(['Cost of goods sold', poundsCsv(-d.cost_of_goods_sold_pence)]);
     rows.push(['Gross profit', poundsCsv(d.gross_profit_pence)]);
     rows.push(['SumUp fees', poundsCsv(-d.expenses.sumup_fees_pence)]);
-    const eventGoods = d.expenses.event_goods_pence || 0;
+    const eventCosts = (d.expenses.event_goods_pence || 0) + (d.expenses.event_write_offs_pence || 0) +
+      (d.expenses.by_category || []).reduce(function (s, c) { return s + (c.category === 'event_costs' ? Number(c.amount_pence) || 0 : 0); }, 0);
     const discarded = d.expenses.stock_write_offs_pence || 0;
-    if (eventGoods) rows.push(['Goods for events', poundsCsv(-eventGoods)]);
+    if (eventCosts) rows.push(['Event costs', poundsCsv(-eventCosts)]);
     if (discarded) rows.push(['Stock written off', poundsCsv(-discarded)]);
     d.expenses.by_category.forEach(function (c) {
-      if (c.category === 'event_goods') return;
+      if (c.category === 'event_goods' || c.category === 'event_costs') return;
       rows.push([EXPENSE_LABELS[c.category] || c.category, poundsCsv(-c.amount_pence)]);
     });
     rows.push(['Supplier bill costs not in stock', poundsCsv(-d.expenses.supplier_bill_extras_pence)]);
@@ -670,7 +671,6 @@
       const data = await api('/admin/finance/expenses');
       expenses = data.expenses || [];
       writeOffs = data.write_offs || [];
-      events = data.events || [];
       renderExpenses();
       renderReceipts();
     } catch (e) {
@@ -680,15 +680,14 @@
 
   function renderExpenses() {
     el('finance-expenses-list').innerHTML = table(
-      [{ label: 'Date' }, { label: 'Category' }, { label: 'Description' }, { label: 'Event' }, { label: 'Amount', num: true }, { label: 'Status' }, { label: '' }],
+      [{ label: 'Date' }, { label: 'Category' }, { label: 'Description' }, { label: 'Amount', num: true }, { label: 'Status' }, { label: '' }],
       expenses.map(function (x) {
         return '<tr><td style="white-space: nowrap;">' + esc(formatDate(x.expense_date)) + '</td>' +
           '<td>' + esc(EXPENSE_LABELS[x.category] || x.category) + '</td>' +
           '<td>' + esc(x.description || '') + '</td>' +
-          '<td>' + esc(x.event_name || '') + '</td>' +
           '<td style="' + NUM + '">' + esc(gbp(x.amount_pence)) + '</td>' +
           '<td>' + (x.import_line_id ? 'Included in the supplier bill' : statusText(x.paid_date, x.paid_from)) + '</td>' +
-          '<td style="white-space: nowrap;">' + (x.import_line_id ? smallBtn('finance-expense-link', x.id, x.event_name ? 'Change event' : 'Link event') : (x.paid_date ? '' : smallBtn('finance-expense-pay', x.id, 'Mark paid')) +
+          '<td style="white-space: nowrap;">' + (x.import_line_id ? '' : (x.paid_date ? '' : smallBtn('finance-expense-pay', x.id, 'Mark paid')) +
           (x.receipt_key ? smallBtn('finance-expense-receipt', x.id, 'View receipt') : '') +
           smallBtn('finance-expense-edit', x.id, 'Edit') + smallBtn('finance-expense-delete', x.id, 'Delete')) + '</td></tr>';
       }).join(''),
@@ -698,17 +697,17 @@
 
   function renderWriteOffs() {
     return '<h4 class="admin-section-heading" style="font-size: 1rem;">Stock write-offs</h4>' +
-      '<p class="admin-text-small admin-text-muted admin-mb-1">Written off at cost. They are counted as "Stock written off" in the profit and loss for their date.</p>' +
+      '<p class="admin-text-small admin-text-muted admin-mb-1">Written off at cost and tagged. They are counted as "Stock written off" in the profit and loss for their date.</p>' +
       table(
-        [{ label: 'Date' }, { label: 'Product' }, { label: 'Qty', num: true }, { label: 'Reason' }, { label: 'Event' }, { label: 'Cost', num: true }, { label: '' }],
+        [{ label: 'Date' }, { label: 'Product' }, { label: 'Qty', num: true }, { label: 'Tag' }, { label: 'Reason' }, { label: 'Cost', num: true }, { label: '' }],
         writeOffs.map(function (w) {
           return '<tr><td style="white-space: nowrap;">' + esc(formatDate(w.occurred_at)) + '</td>' +
             '<td>' + esc(w.product_name || ('Product ' + w.product_id)) + '</td>' +
             '<td style="' + NUM + '">' + esc(w.quantity) + '</td>' +
+            '<td>' + esc(WRITE_OFF_TAG_LABELS[w.tag] || w.tag || 'Other') + '</td>' +
             '<td>' + esc(w.reason || '') + '</td>' +
-            '<td>' + (w.event_name ? esc(w.event_name) : '<span class="admin-text-muted">Not linked</span>') + '</td>' +
             '<td style="' + NUM + '">' + esc(gbp(w.cost_pence)) + '</td>' +
-            '<td style="white-space: nowrap;">' + smallBtn('finance-writeoff-link', w.id, w.event_id ? 'Change event' : 'Link event') + smallBtn('finance-writeoff-undo', w.id, 'Undo') + '</td></tr>';
+            '<td style="white-space: nowrap;">' + smallBtn('finance-writeoff-undo', w.id, 'Undo') + '</td></tr>';
         }).join(''),
         'No stock write-offs recorded yet.'
       );
@@ -719,22 +718,13 @@
     const categoryOptions = Object.keys(EXPENSE_LABELS).map(function (k) {
       return '<option value="' + k + '"' + (x.category === k ? ' selected' : '') + '>' + esc(EXPENSE_LABELS[k]) + '</option>';
     }).join('');
-    const eventChoices = events.slice();
-    if (x.event_id && !eventChoices.some(function (e) { return Number(e.event_id) === Number(x.event_id); })) {
-      eventChoices.unshift({ event_id: x.event_id, event_name: x.event_name || 'Linked event', event_datetime: '' });
-    }
-    const eventOptions = '<option value="">Not linked to an event</option>' + eventChoices.map(function (e) {
-      return '<option value="' + e.event_id + '"' + (Number(x.event_id) === Number(e.event_id) ? ' selected' : '') + '>' +
-        esc(e.event_name) + ' (' + esc(formatDate(e.event_datetime)) + ')</option>';
-    }).join('');
     Modal.form({
       title: expense ? 'Edit expense' : 'Add expense',
       submitText: expense ? 'Save expense' : 'Add expense',
       formContent:
         field('Date', '<input type="date" name="expense_date" class="modal-form-input" required value="' + esc(x.expense_date || today()) + '">') +
-        field('Category', '<select name="category" class="modal-form-input">' + categoryOptions + '</select>') +
+        field('Category', '<select name="category" class="modal-form-input">' + categoryOptions + '</select>', 'Event costs is the bucket for everything spent on events.') +
         field('Description', '<input name="description" class="modal-form-input" value="' + esc(x.description || '') + '" placeholder="e.g. Prize support for tournament">') +
-        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptions + '</select>', 'Linking an event shows this cost against that event in the P&L.') +
         field('Amount (£)', '<input type="number" step="0.01" min="0" name="amount" class="modal-form-input" required value="' + (expense ? (x.amount_pence / 100).toFixed(2) : '') + '">') +
         field('Paid', paidSelect('paid_from', x.paid_date ? x.paid_from : 'bank')) +
         field('Paid date', '<input type="date" name="paid_date" class="modal-form-input" value="' + esc(x.paid_date || '') + '">', 'Leave blank to use the expense date.') +
@@ -747,7 +737,6 @@
           expense_date: fd.get('expense_date'),
           category: fd.get('category'),
           description: fd.get('description'),
-          event_id: fd.get('event_id') || null,
           amount_pence: amount,
           paid_from: paidFrom || null,
           paid_date: paidFrom ? (fd.get('paid_date') || fd.get('expense_date')) : null
@@ -894,68 +883,31 @@
     }
   }
 
-  async function openWriteOff(product) {
+  function openWriteOff(product) {
     if (!product || !opts) return;
-    await ensureEventsLoaded();
     Modal.form({
       title: 'Write off stock: ' + product.name,
       submitText: 'Write off',
       size: 'sm',
       formContent:
-        '<p class="admin-text-small" style="margin-top: 0;">Removes items from stock at their recorded cost (oldest batch first), for example damaged, lost or given away as prizes. ' + esc(product.stock_quantity) + ' in stock.</p>' +
+        '<p class="admin-text-small" style="margin-top: 0;">Removes items from stock at their recorded cost (oldest batch first), for example damaged, lost or used for events. ' + esc(product.stock_quantity) + ' in stock.</p>' +
         field('Quantity', '<input type="number" name="quantity" min="1" step="1" max="' + esc(product.stock_quantity) + '" class="modal-form-input" required>') +
+        field('Tag', '<select name="tag" class="modal-form-input" required>' + writeOffTagOptionsHtml('other') + '</select>', 'Tags the write-off in the accounts, for example events or damaged goods.') +
         field('Reason', '<input name="reason" class="modal-form-input" required placeholder="e.g. Damaged box">') +
-        field('Date', '<input type="date" name="date" class="modal-form-input" value="' + today() + '">') +
-        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(null) + '</select>', 'Link the write-off to an event and its cost shows against that event in the profit and loss.'),
+        field('Date', '<input type="date" name="date" class="modal-form-input" value="' + today() + '">'),
       onSubmit: async function (fd, m) {
         await api('/admin/stock/write-off', {
           method: 'POST',
           body: {
             product_id: product.id,
             quantity: parseInt(fd.get('quantity'), 10),
+            tag: fd.get('tag'),
             reason: fd.get('reason'),
-            date: fd.get('date'),
-            event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null
+            date: fd.get('date')
           }
         });
         m.close();
         if (opts.onStockChanged) opts.onStockChanged();
-      }
-    });
-  }
-
-  function openWriteOffEventLink(w) {
-    if (!w || !opts) return;
-    Modal.form({
-      title: 'Link write-off to event',
-      submitText: 'Save',
-      size: 'sm',
-      formContent:
-        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(w.event_id) + '</select>', 'The write-off cost shows against this event in the profit and loss.'),
-      onSubmit: async function (fd, m) {
-        await api('/admin/stock/write-offs/' + w.id, {
-          method: 'PUT',
-          body: { event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null }
-        });
-        m.close();
-      }
-    });
-  }
-
-  function openExpenseEventLink(x) {
-    if (!x || !opts) return;
-    Modal.form({
-      title: 'Link expense to event',
-      submitText: 'Save',
-      size: 'sm',
-      formContent:
-        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(x.event_id) + '</select>', 'Linking an event shows this cost against that event in the profit and loss.'),
-      onSubmit: async function (fd, m) {
-        await api('/admin/finance/expenses/' + x.id, {
-          method: 'PUT',
-          body: { event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null }
-        });
-        m.close();
       }
     });
   }
@@ -1531,10 +1483,6 @@
           confirmDelete('Undo this write-off? The items go back into stock and the cost leaves the accounts.', function () {
             return api('/admin/stock/write-offs/' + id + '/undo', { method: 'POST' });
           });
-        } else if (btn.classList.contains('finance-writeoff-link')) {
-          openWriteOffEventLink(findById(writeOffs, id));
-        } else if (btn.classList.contains('finance-expense-link')) {
-          openExpenseEventLink(findById(expenses, id));
         } else if (btn.classList.contains('finance-session-open')) openSession(id);
         else if (btn.classList.contains('finance-session-receipt')) viewReceipt('import', id).catch(function (err) { setStatus(err.message); });
         else if (btn.classList.contains('finance-session-line-remove')) {

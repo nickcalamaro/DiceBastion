@@ -10,7 +10,7 @@ const RECEIPT_BUDGET = 24 * 1024 * 1024
 
 const EXPENSE_LABELS = {
   event_costs: 'Event costs',
-  event_goods: 'Goods for events',
+  event_goods: 'Event costs',
   postage: 'Postage and delivery',
   packaging: 'Packaging',
   supplies: 'Supplies',
@@ -152,10 +152,8 @@ export async function buildAccountsPack(db, bucket, from, to, notes) {
   `).bind(from, to).all()
 
   const { results: expenseRows } = await db.prepare(`
-    SELECT be.id, be.expense_date, be.category, be.description, be.amount_pence, be.receipt_key,
-           e.event_name
+    SELECT be.id, be.expense_date, be.category, be.description, be.amount_pence, be.receipt_key
     FROM business_expenses be
-    LEFT JOIN events e ON e.event_id = be.event_id
     WHERE be.expense_date >= ? AND be.expense_date <= ?
     ORDER BY be.expense_date, be.id
   `).bind(from, to).all()
@@ -191,12 +189,11 @@ export async function buildAccountsPack(db, bucket, from, to, notes) {
   ])
 
   const expenseCsv = csv([
-    ['Date', 'Category', 'Description', 'Event', 'Amount GBP', 'Receipt file'],
+    ['Date', 'Category', 'Description', 'Amount GBP', 'Receipt file'],
     ...(expenseRows || []).map(row => [
       row.expense_date,
       EXPENSE_LABELS[row.category] || row.category,
       row.description || '',
-      row.event_name || '',
       pounds(row.amount_pence),
       expenseFileById.get(row.id) || ''
     ])
