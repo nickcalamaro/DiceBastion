@@ -58,7 +58,7 @@ async function setupTestDatabase() {
       unit_cost_pence INTEGER NOT NULL DEFAULT 0,
       occurred_at TEXT NOT NULL,
       reason TEXT,
-      event_id INTEGER
+      tag TEXT
     )
   `).run()
   await env.DB.prepare(`
@@ -66,7 +66,6 @@ async function setupTestDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       expense_date TEXT NOT NULL,
       category TEXT NOT NULL,
-      event_id INTEGER,
       description TEXT,
       amount_pence INTEGER NOT NULL,
       paid_date TEXT,
@@ -194,8 +193,8 @@ beforeAll(async () => {
     VALUES (200, 2000, '2026-11-01', 'Test Supplier', 5, 5, 600)
   `).run()
   await env.DB.prepare(`
-    INSERT OR IGNORE INTO business_expenses (id, expense_date, category, event_id, description, amount_pence, import_line_id)
-    VALUES (100, '2026-11-16', 'event_goods', NULL, 'MTG - Star Trek Prerelease Pack Display (15 Packs) - EN', 28033, 53)
+    INSERT OR IGNORE INTO business_expenses (id, expense_date, category, description, amount_pence, import_line_id)
+    VALUES (100, '2026-11-16', 'event_goods', 'MTG - Star Trek Prerelease Pack Display (15 Packs) - EN', 28033, 53)
   `).run()
 })
 
@@ -264,100 +263,50 @@ describe('POST /admin/stock/write-offs/:id/undo', () => {
   })
 })
 
-describe('write-off event linking', () => {
-  test('POST /admin/stock/write-off stores event_id on the movement', async () => {
+describe('write-off tags', () => {
+  test('POST /admin/stock/write-off stores the tag on the movement', async () => {
     const response = await SELF.fetch(authedRequest('/admin/stock/write-off', {
       method: 'POST',
-      body: JSON.stringify({ product_id: 2000, quantity: 2, reason: 'Event prizes', date: '2026-11-27', event_id: 10 })
+      body: JSON.stringify({ product_id: 2000, quantity: 2, reason: 'Event prizes', tag: 'events', date: '2026-11-27' })
     }))
     expect(response.status).toBe(200)
+    const data = await response.json()
+    expect(data.tag).toBe('events')
     const movement = await env.DB.prepare(
-      "SELECT event_id, quantity FROM stock_movements WHERE product_id = 2000 AND movement_type = 'write_off'"
+      "SELECT tag, quantity FROM stock_movements WHERE product_id = 2000 AND movement_type = 'write_off'"
     ).first()
-    expect(Number(movement.event_id)).toBe(10)
+    expect(movement.tag).toBe('events')
     expect(Number(movement.quantity)).toBe(2)
     expect(Number((await getProduct2000()).stock_quantity)).toBe(3)
     expect(Number((await env.DB.prepare('SELECT quantity_remaining FROM stock_lots WHERE id = 200').first()).quantity_remaining)).toBe(3)
   })
 
-  test('POST /admin/stock/write-off rejects an unknown event', async () => {
+  test('POST /admin/stock/write-off falls back to other for an unknown tag', async () => {
     const response = await SELF.fetch(authedRequest('/admin/stock/write-off', {
       method: 'POST',
-      body: JSON.stringify({ product_id: 2000, quantity: 1, reason: 'Event prizes', date: '2026-11-27', event_id: 999 })
+      body: JSON.stringify({ product_id: 2000, quantity: 1, reason: 'Damaged box', tag: 'nonsense', date: '2026-11-27' })
     }))
-    expect(response.status).toBe(400)
-    const data = await response.json()
-    expect(data.error).toBe('event_not_found')
+    expect(response.status).toBe(200)
+    const movement = await env.DB.prepare(
+      "SELECT tag FROM stock_movements WHERE product_id = 2000 AND movement_type = 'write_off' AND reason = 'Damaged box'"
+    ).first()
+    expect(movement.tag).toBe('other')
   })
 
-  test('PUT /admin/stock/write-offs/:id links and unlinks an event', async () => {
-    const ins = await env.DB.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
-      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-28T12:00:00.000Z', 'Event prizes', NULL)
-    `).run()
-    const id = ins.meta.last_row_id
-
-    const link = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: 10 })
-    }))
-    expect(link.status).toBe(200)
-    const linkData = await link.json()
-    expect(Number(linkData.write_off.event_id)).toBe(10)
-    expect(linkData.write_off.event_name).toBe('Friday Night Magic Draft')
-
-    const unlink = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: null })
-    }))
-    expect(unlink.status).toBe(200)
-    expect((await env.DB.prepare('SELECT event_id FROM stock_movements WHERE id = ?').bind(id).first()).event_id).toBeNull()
-
-    const missing = await SELF.fetch(authedRequest('/admin/stock/write-offs/9999', {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: 10 })
-    }))
-    expect(missing.status).toBe(404)
-
-    const unknownEvent = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: 999 })
-    }))
-    expect(unknownEvent.status).toBe(404)
-  })
-
-  test('PUT /admin/stock/write-offs/:id rejects event use movements', async () => {
-    const response = await SELF.fetch(authedRequest('/admin/stock/write-offs/17', {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: 10 })
-    }))
-    expect(response.status).toBe(400)
-    const data = await response.json()
-    expect(data.error).toBe('event_write_off')
-  })
-
-  test('GET /admin/finance/expenses lists write-offs with event name', async () => {
+  test('GET /admin/finance/expenses lists write-offs with their tag and no event picker data', async () => {
     await env.DB.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
-      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-29T12:00:00.000Z', 'Draft night prizes', 10)
+      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, tag)
+      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-29T12:00:00.000Z', 'Draft night prizes', 'events')
     `).run()
     const response = await getExpenses()
     const data = await response.json()
-    const w = data.write_offs.find(x => Number(x.product_id) === 2000 && x.reason === 'Draft night prizes')
+    expect(data.events).toBeUndefined()
+    const w = data.write_offs.find(x => x.reason === 'Draft night prizes')
     expect(w).toBeTruthy()
-    expect(Number(w.event_id)).toBe(10)
-    expect(w.event_name).toBe('Friday Night Magic Draft')
+    expect(w.tag).toBe('events')
   })
 
-  test('PUT /admin/finance/expenses/:id allows event link only on import rows', async () => {
-    const link = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: 10 })
-    }))
-    expect(link.status).toBe(200)
-    const row = await env.DB.prepare('SELECT event_id FROM business_expenses WHERE id = 100').first()
-    expect(Number(row.event_id)).toBe(10)
-
+  test('PUT /admin/finance/expenses/:id still blocks editing import rows', async () => {
     const edit = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
       method: 'PUT',
       body: JSON.stringify({ description: 'Changed' })
@@ -365,53 +314,29 @@ describe('write-off event linking', () => {
     expect(edit.status).toBe(400)
     const data = await edit.json()
     expect(data.error).toBe('expense_from_import')
-
-    const unlink = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
-      method: 'PUT',
-      body: JSON.stringify({ event_id: null })
-    }))
-    expect(unlink.status).toBe(200)
-    expect((await env.DB.prepare('SELECT event_id FROM business_expenses WHERE id = 100').first()).event_id).toBeNull()
-  })
-
-  test('GET /admin/finance/expenses event picker includes free events', async () => {
-    const response = await getExpenses()
-    const data = await response.json()
-    const free = data.events.find(e => Number(e.event_id) === 20)
-    expect(free).toBeTruthy()
-    expect(free.event_name).toBe('Board Game Open Day')
   })
 })
 
-describe('buildPnl attributes costs to free events', () => {
-  test('expense and write-off linked to a free event count against that event', async () => {
-    await env.DB.prepare(
-      "INSERT INTO business_expenses (expense_date, category, description, amount_pence, event_id) VALUES ('2026-11-15', 'event_costs', 'Marketing banner', 5000, 20)"
-    ).run()
+describe('buildPnl buckets event costs together', () => {
+  test('event-tagged write-offs land in the event bucket, not stock written off, and events carry no costs', async () => {
     await env.DB.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
-      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-15T12:00:00.000Z', 'Marketing freebies', 20)
+      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, tag)
+      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-15T12:00:00.000Z', 'Marketing freebies', 'events')
     `).run()
     await env.DB.prepare(
-      "INSERT INTO business_expenses (expense_date, category, description, amount_pence, event_id) VALUES ('2026-11-27', 'event_costs', 'Prizes', 2000, 10)"
+      "INSERT INTO business_expenses (expense_date, category, description, amount_pence) VALUES ('2026-11-27', 'event_costs', 'Prizes', 2000)"
     ).run()
 
     const pnl = await buildPnl(env.DB, '2026-11-01', '2026-12-01')
-    const free = pnl.events.find(e => Number(e.event_id) === 20)
-    expect(free).toBeTruthy()
-    expect(free.name).toBe('Board Game Open Day')
-    expect(Number(free.cost_pence)).toBe(5600)
-    expect(Number(free.profit_pence)).toBe(-5600)
-    expect(Number(free.tickets)).toBe(0)
-
-    const paid = pnl.events.find(e => Number(e.event_id) === 10)
-    expect(paid).toBeTruthy()
-    expect(Number(paid.cost_pence)).toBe(2000)
-
-    // Totals still count the costs once each (28033 is setup expense 100, 3035 is setup movement 47)
-    const writeOffPence = Number(pnl.expenses.stock_write_offs_pence)
-    expect(writeOffPence).toBe(3035 + 600)
-    expect(Number(pnl.expenses.total_pence)).toBe(28033 + 5000 + 2000 + 3035 + 600)
+    // Setup movement 47 (3035, untagged) is the only "stock written off"; the tagged one (600) is in the event bucket.
+    // Setup movement 17 is 'Event use' and stays covered by its import expense, not the write-off line.
+    expect(Number(pnl.expenses.stock_write_offs_pence)).toBe(3035)
+    expect(Number(pnl.expenses.event_write_offs_pence)).toBe(600)
+    expect(Number(pnl.expenses.event_goods_pence)).toBe(28033)
+    // Totals count each cost once: 28033 (event_goods) + 2000 (event_costs) + 3035 (write-off) + 600 (event write-off)
+    expect(Number(pnl.expenses.total_pence)).toBe(28033 + 2000 + 3035 + 600)
+    // No per-event cost attribution: events come from ticket income only (none here)
+    expect(pnl.events.length).toBe(0)
   })
 })
 

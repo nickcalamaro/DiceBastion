@@ -223,7 +223,8 @@ describe('accounts summary PDF', () => {
     expect(text).toContain('Profit and loss account')
     expect(text).toContain('Purchases of goods')
     expect(text).toContain('CubeGolem DE')
-    expect(text).toContain('Goods for events')
+    expect(text).toContain('Event costs')
+    expect(text).not.toContain('Goods for events')
     expect(text).toContain('Money generated')
     expect(text).toContain('Net assets')
     expect(text).not.toContain('Bank and SumUp')
@@ -243,6 +244,23 @@ describe('accounts summary PDF', () => {
     expect(new TextDecoder().decode(pdf.slice(0, 8))).toBe('%PDF-1.4')
     const pages = new TextDecoder().decode(pdf).match(/\/Type \/Page /g) || []
     expect(pages.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('merges all event spending into a single Event costs line', () => {
+    const m = JSON.parse(JSON.stringify(model))
+    m.pnl.expenses.event_goods_pence = 1000
+    m.pnl.expenses.event_write_offs_pence = 500
+    m.pnl.expenses.by_category = [
+      { category: 'event_costs', amount_pence: 200 },
+      { category: 'postage', amount_pence: 100 }
+    ]
+    const items = accountsPdfLines(m)
+    const eventCostRows = items.filter(l => l.label === 'Event costs')
+    expect(eventCostRows.length).toBe(1)
+    expect(eventCostRows[0].amount).toBe('(17.00)')
+    const labels = items.map(l => l.label || l.text)
+    expect(labels).not.toContain('Goods for events')
+    expect(labels).toContain('Postage and delivery')
   })
 
   it('lists split bundles and their products under the balance sheet', () => {

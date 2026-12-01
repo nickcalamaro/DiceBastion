@@ -54,12 +54,14 @@ function pnlCsv(pnl) {
     ['Gross profit', pounds(pnl.gross_profit_pence)]
   ]
   rows.push(['SumUp fees', pounds(-pnl.expenses.sumup_fees_pence)])
-  const eventGoods = Number(pnl.expenses.event_goods_pence) || 0
+  // All event spending is one bucket: goods for events from imports, event costs, and event-tagged write-offs.
+  const eventCosts = (Number(pnl.expenses.event_goods_pence) || 0) + (Number(pnl.expenses.event_write_offs_pence) || 0) +
+    (pnl.expenses.by_category || []).reduce((s, c) => s + (c.category === 'event_costs' ? Number(c.amount_pence) || 0 : 0), 0)
   const otherWriteOff = Number(pnl.expenses.stock_write_offs_pence) || 0
-  if (eventGoods) rows.push(['Goods for events', pounds(-eventGoods)])
+  if (eventCosts) rows.push(['Event costs', pounds(-eventCosts)])
   if (otherWriteOff) rows.push(['Stock written off', pounds(-otherWriteOff)])
   for (const category of pnl.expenses.by_category) {
-    if (category.category === 'event_goods') continue
+    if (category.category === 'event_goods' || category.category === 'event_costs') continue
     rows.push([EXPENSE_LABELS[category.category] || category.category, pounds(-category.amount_pence)])
   }
   rows.push(['Supplier bill costs not in stock', pounds(-pnl.expenses.supplier_bill_extras_pence)])
@@ -118,7 +120,7 @@ function readme(from, to, omitted) {
     'Each import line names the receipt file in the receipts folder.',
     'Each expense names its receipt file when one was saved.',
     'accounts.pdf is the profit and loss account, the balance sheet, and an internal breakdown.',
-    'Invoices are a business cost whichever account paid them. Goods bought for events are charged as an expense, under Goods for events.',
+    'Invoices are a business cost whichever account paid them. Everything spent on events, including goods written off for events, is charged as one expense line, Event costs.',
     'stock-from-bundles.csv lists bundles bought on one invoice line and split into the products sold, with what is still on hand at cost.'
   ]
   if (omitted.length) {
@@ -200,14 +202,13 @@ export async function buildAccountsPack(db, bucket, from, to, notes) {
   ])
 
   const eventCsv = csv([
-    ['Event', 'Date', 'Tickets', 'Revenue GBP', 'SumUp fees GBP', 'Linked costs GBP', 'Profit GBP'],
+    ['Event', 'Date', 'Tickets', 'Revenue GBP', 'SumUp fees GBP', 'Profit GBP'],
     ...(pnl.events || []).map(event => [
       event.name,
       String(event.event_datetime || '').slice(0, 10),
       event.tickets,
       pounds(event.revenue_pence),
       pounds(event.fee_pence),
-      pounds(event.cost_pence),
       pounds(event.profit_pence)
     ])
   ])
