@@ -56,7 +56,8 @@ async function setupTestDatabase() {
       quantity INTEGER NOT NULL,
       unit_cost_pence INTEGER NOT NULL DEFAULT 0,
       occurred_at TEXT NOT NULL,
-      reason TEXT
+      reason TEXT,
+      event_id INTEGER
     )
   `).run()
   await env.DB.prepare(`
@@ -68,7 +69,9 @@ async function setupTestDatabase() {
       description TEXT,
       amount_pence INTEGER NOT NULL,
       paid_date TEXT,
-      paid_from TEXT
+      paid_from TEXT,
+      receipt_key TEXT,
+      import_line_id INTEGER
     )
   `).run()
   await env.DB.prepare(`
@@ -139,6 +142,28 @@ beforeAll(async () => {
   await setupTestDatabase()
 })
 
+beforeAll(async () => {
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO events (event_id, event_name, event_datetime, membership_price, non_membership_price) VALUES (10, 'Friday Night Magic Draft', '2026-11-27T18:00:00.000Z', 300, 500)"
+  ).run()
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO products (id, name, stock_quantity, cost_tracked, updated_at) VALUES (2000, 'Test Play Booster', 5, 1, '2026-11-01T00:00:00.000Z')"
+  ).run()
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO stock_lots (id, product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence)
+    VALUES (200, 2000, '2026-11-01', 'Test Supplier', 5, 5, 600)
+  `).run()
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO business_expenses (id, expense_date, category, event_id, description, amount_pence, import_line_id)
+    VALUES (100, '2026-11-16', 'event_goods', NULL, 'MTG - Star Trek Prerelease Pack Display (15 Packs) - EN', 28033, 53)
+  `).run()
+})
+
+function authedRequest(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', 'X-Session-Token': SESSION_TOKEN }
+  return new Request('https://test' + path, { ...options, headers })
+}
+
 describe('GET /admin/finance/expenses write-offs', () => {
   test('lists manual write-offs itemized, excluding event use lines', async () => {
     const response = await getExpenses()
@@ -198,3 +223,119 @@ describe('POST /admin/stock/write-offs/:id/undo', () => {
     expect(listData.write_offs.find(w => Number(w.id) === 17)).toBeUndefined()
   })
 })
+
+describe('write-off event linking', () => {
+  test('POST /admin/stock/write-off stores event_id on the movement', async () => {
+    const response = await SELF.fetch(authedRequest('/admin/stock/write-off', {
+      method: 'POST',
+      body: JSON.stringify({ product_id: 2000, quantity: 2, reason: 'Event prizes', date: '2026-11-27', event_id: 10 })
+    }))
+    expect(response.status).toBe(200)
+    const movement = await env.DB.prepare(
+      "SELECT event_id, quantity FROM stock_movements WHERE product_id = 2000 AND movement_type = 'write_off'"
+    ).first()
+    expect(Number(movement.event_id)).toBe(10)
+    expect(Number(movement.quantity)).toBe(2)
+    expect(Number((await getProduct2000()).stock_quantity)).toBe(3)
+    expect(Number((await env.DB.prepare('SELECT quantity_remaining FROM stock_lots WHERE id = 200').first()).quantity_remaining)).toBe(3)
+  })
+
+  test('POST /admin/stock/write-off rejects an unknown event', async () => {
+    const response = await SELF.fetch(authedRequest('/admin/stock/write-off', {
+      method: 'POST',
+      body: JSON.stringify({ product_id: 2000, quantity: 1, reason: 'Event prizes', date: '2026-11-27', event_id: 999 })
+    }))
+    expect(response.status).toBe(400)
+    const data = await response.json()
+    expect(data.error).toBe('event_not_found')
+  })
+
+  test('PUT /admin/stock/write-offs/:id links and unlinks an event', async () => {
+    const ins = await env.DB.prepare(`
+      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-28T12:00:00.000Z', 'Event prizes', NULL)
+    `).run()
+    const id = ins.meta.last_row_id
+
+    const link = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: 10 })
+    }))
+    expect(link.status).toBe(200)
+    const linkData = await link.json()
+    expect(Number(linkData.write_off.event_id)).toBe(10)
+    expect(linkData.write_off.event_name).toBe('Friday Night Magic Draft')
+
+    const unlink = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: null })
+    }))
+    expect(unlink.status).toBe(200)
+    expect((await env.DB.prepare('SELECT event_id FROM stock_movements WHERE id = ?').bind(id).first()).event_id).toBeNull()
+
+    const missing = await SELF.fetch(authedRequest('/admin/stock/write-offs/9999', {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: 10 })
+    }))
+    expect(missing.status).toBe(404)
+
+    const unknownEvent = await SELF.fetch(authedRequest(`/admin/stock/write-offs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: 999 })
+    }))
+    expect(unknownEvent.status).toBe(404)
+  })
+
+  test('PUT /admin/stock/write-offs/:id rejects event use movements', async () => {
+    const response = await SELF.fetch(authedRequest('/admin/stock/write-offs/17', {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: 10 })
+    }))
+    expect(response.status).toBe(400)
+    const data = await response.json()
+    expect(data.error).toBe('event_write_off')
+  })
+
+  test('GET /admin/finance/expenses lists write-offs with event name', async () => {
+    await env.DB.prepare(`
+      INSERT INTO stock_movements (product_id, lot_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      VALUES (2000, 200, 'write_off', 1, 600, '2026-11-29T12:00:00.000Z', 'Draft night prizes', 10)
+    `).run()
+    const response = await getExpenses()
+    const data = await response.json()
+    const w = data.write_offs.find(x => Number(x.product_id) === 2000 && x.reason === 'Draft night prizes')
+    expect(w).toBeTruthy()
+    expect(Number(w.event_id)).toBe(10)
+    expect(w.event_name).toBe('Friday Night Magic Draft')
+  })
+
+  test('PUT /admin/finance/expenses/:id allows event link only on import rows', async () => {
+    const link = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: 10 })
+    }))
+    expect(link.status).toBe(200)
+    const row = await env.DB.prepare('SELECT event_id FROM business_expenses WHERE id = 100').first()
+    expect(Number(row.event_id)).toBe(10)
+
+    const edit = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
+      method: 'PUT',
+      body: JSON.stringify({ description: 'Changed' })
+    }))
+    expect(edit.status).toBe(400)
+    const data = await edit.json()
+    expect(data.error).toBe('expense_from_import')
+
+    const unlink = await SELF.fetch(authedRequest('/admin/finance/expenses/100', {
+      method: 'PUT',
+      body: JSON.stringify({ event_id: null })
+    }))
+    expect(unlink.status).toBe(200)
+    expect((await env.DB.prepare('SELECT event_id FROM business_expenses WHERE id = 100').first()).event_id).toBeNull()
+  })
+})
+
+async function getProduct2000() {
+  return env.DB.prepare('SELECT stock_quantity FROM products WHERE id = 2000').first()
+}
+

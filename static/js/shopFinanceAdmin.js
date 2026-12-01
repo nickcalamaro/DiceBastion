@@ -190,6 +190,23 @@
       '</div>';
   }
 
+  function eventOptionsHtml(selectedId) {
+    return '<option value="">Not linked to an event</option>' + events.map(function (e) {
+      return '<option value="' + e.event_id + '"' + (Number(selectedId) === Number(e.event_id) ? ' selected' : '') + '>' +
+        esc(e.event_name) + ' (' + esc(formatDate(e.event_datetime)) + ')</option>';
+    }).join('');
+  }
+
+  async function ensureEventsLoaded() {
+    if (events.length) return;
+    try {
+      const d = await api('/admin/finance/expenses');
+      events = d.events || [];
+    } catch (e) {
+      events = [];
+    }
+  }
+
   function statusText(paidDate, paidFrom) {
     if (!paidDate) return '<span style="color: rgb(180, 83, 9); font-weight: 600;">Unpaid</span>';
     return esc((PAID_FROM_LABELS[paidFrom] || 'Paid') + ', ' + formatDate(paidDate));
@@ -671,7 +688,7 @@
           '<td>' + esc(x.event_name || '') + '</td>' +
           '<td style="' + NUM + '">' + esc(gbp(x.amount_pence)) + '</td>' +
           '<td>' + (x.import_line_id ? 'Included in the supplier bill' : statusText(x.paid_date, x.paid_from)) + '</td>' +
-          '<td style="white-space: nowrap;">' + (x.import_line_id ? '' : (x.paid_date ? '' : smallBtn('finance-expense-pay', x.id, 'Mark paid')) +
+          '<td style="white-space: nowrap;">' + (x.import_line_id ? smallBtn('finance-expense-link', x.id, x.event_name ? 'Change event' : 'Link event') : (x.paid_date ? '' : smallBtn('finance-expense-pay', x.id, 'Mark paid')) +
           (x.receipt_key ? smallBtn('finance-expense-receipt', x.id, 'View receipt') : '') +
           smallBtn('finance-expense-edit', x.id, 'Edit') + smallBtn('finance-expense-delete', x.id, 'Delete')) + '</td></tr>';
       }).join(''),
@@ -683,14 +700,15 @@
     return '<h4 class="admin-section-heading" style="font-size: 1rem;">Stock write-offs</h4>' +
       '<p class="admin-text-small admin-text-muted admin-mb-1">Written off at cost. They are counted as "Stock written off" in the profit and loss for their date.</p>' +
       table(
-        [{ label: 'Date' }, { label: 'Product' }, { label: 'Qty', num: true }, { label: 'Reason' }, { label: 'Cost', num: true }, { label: '' }],
+        [{ label: 'Date' }, { label: 'Product' }, { label: 'Qty', num: true }, { label: 'Reason' }, { label: 'Event' }, { label: 'Cost', num: true }, { label: '' }],
         writeOffs.map(function (w) {
           return '<tr><td style="white-space: nowrap;">' + esc(formatDate(w.occurred_at)) + '</td>' +
             '<td>' + esc(w.product_name || ('Product ' + w.product_id)) + '</td>' +
             '<td style="' + NUM + '">' + esc(w.quantity) + '</td>' +
             '<td>' + esc(w.reason || '') + '</td>' +
+            '<td>' + (w.event_name ? esc(w.event_name) : '<span class="admin-text-muted">Not linked</span>') + '</td>' +
             '<td style="' + NUM + '">' + esc(gbp(w.cost_pence)) + '</td>' +
-            '<td style="white-space: nowrap;">' + smallBtn('finance-writeoff-undo', w.id, 'Undo') + '</td></tr>';
+            '<td style="white-space: nowrap;">' + smallBtn('finance-writeoff-link', w.id, w.event_id ? 'Change event' : 'Link event') + smallBtn('finance-writeoff-undo', w.id, 'Undo') + '</td></tr>';
         }).join(''),
         'No stock write-offs recorded yet.'
       );
@@ -876,8 +894,9 @@
     }
   }
 
-  function openWriteOff(product) {
+  async function openWriteOff(product) {
     if (!product || !opts) return;
+    await ensureEventsLoaded();
     Modal.form({
       title: 'Write off stock: ' + product.name,
       submitText: 'Write off',
@@ -886,7 +905,8 @@
         '<p class="admin-text-small" style="margin-top: 0;">Removes items from stock at their recorded cost (oldest batch first), for example damaged, lost or given away as prizes. ' + esc(product.stock_quantity) + ' in stock.</p>' +
         field('Quantity', '<input type="number" name="quantity" min="1" step="1" max="' + esc(product.stock_quantity) + '" class="modal-form-input" required>') +
         field('Reason', '<input name="reason" class="modal-form-input" required placeholder="e.g. Damaged box">') +
-        field('Date', '<input type="date" name="date" class="modal-form-input" value="' + today() + '">'),
+        field('Date', '<input type="date" name="date" class="modal-form-input" value="' + today() + '">') +
+        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(null) + '</select>', 'Link the write-off to an event and its cost shows against that event in the profit and loss.'),
       onSubmit: async function (fd, m) {
         await api('/admin/stock/write-off', {
           method: 'POST',
@@ -894,11 +914,48 @@
             product_id: product.id,
             quantity: parseInt(fd.get('quantity'), 10),
             reason: fd.get('reason'),
-            date: fd.get('date')
+            date: fd.get('date'),
+            event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null
           }
         });
         m.close();
         if (opts.onStockChanged) opts.onStockChanged();
+      }
+    });
+  }
+
+  function openWriteOffEventLink(w) {
+    if (!w || !opts) return;
+    Modal.form({
+      title: 'Link write-off to event',
+      submitText: 'Save',
+      size: 'sm',
+      formContent:
+        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(w.event_id) + '</select>', 'The write-off cost shows against this event in the profit and loss.'),
+      onSubmit: async function (fd, m) {
+        await api('/admin/stock/write-offs/' + w.id, {
+          method: 'PUT',
+          body: { event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null }
+        });
+        m.close();
+      }
+    });
+  }
+
+  function openExpenseEventLink(x) {
+    if (!x || !opts) return;
+    Modal.form({
+      title: 'Link expense to event',
+      submitText: 'Save',
+      size: 'sm',
+      formContent:
+        field('Event', '<select name="event_id" class="modal-form-input">' + eventOptionsHtml(x.event_id) + '</select>', 'Linking an event shows this cost against that event in the profit and loss.'),
+      onSubmit: async function (fd, m) {
+        await api('/admin/finance/expenses/' + x.id, {
+          method: 'PUT',
+          body: { event_id: fd.get('event_id') ? parseInt(fd.get('event_id'), 10) : null }
+        });
+        m.close();
       }
     });
   }
@@ -1474,6 +1531,10 @@
           confirmDelete('Undo this write-off? The items go back into stock and the cost leaves the accounts.', function () {
             return api('/admin/stock/write-offs/' + id + '/undo', { method: 'POST' });
           });
+        } else if (btn.classList.contains('finance-writeoff-link')) {
+          openWriteOffEventLink(findById(writeOffs, id));
+        } else if (btn.classList.contains('finance-expense-link')) {
+          openExpenseEventLink(findById(expenses, id));
         } else if (btn.classList.contains('finance-session-open')) openSession(id);
         else if (btn.classList.contains('finance-session-receipt')) viewReceipt('import', id).catch(function (err) { setStatus(err.message); });
         else if (btn.classList.contains('finance-session-line-remove')) {

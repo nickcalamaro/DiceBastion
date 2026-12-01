@@ -17,7 +17,7 @@ showDate: false
 <script src="/js/shopFeaturedAdmin.js?v=20261125a"></script>
 <script src="/js/shopPosAdmin.js?v=20261201a"></script>
 <script src="/js/eventPosAdmin.js?v=20261109a"></script>
-<script src="/js/shopFinanceAdmin.js?v=20261201a"></script>
+<script src="/js/shopFinanceAdmin.js?v=20261201b"></script>
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
 <script src="/js/shopPreInvoiceAdmin.js?v=20261127a"></script>
 <script src="/js/buybackAdmin.js?v=20261122c"></script>

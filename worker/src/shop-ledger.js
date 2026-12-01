@@ -120,7 +120,8 @@ const SCHEMA_STATEMENTS = [
     quantity INTEGER NOT NULL,
     unit_cost_pence INTEGER NOT NULL DEFAULT 0,
     occurred_at TEXT NOT NULL,
-    reason TEXT
+    reason TEXT,
+    event_id INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS business_expenses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,6 +260,7 @@ export async function ensureLedgerSchema(db) {
     ['stock_import_sessions', 'receipt_key', 'TEXT'],
     ['business_expenses', 'receipt_key', 'TEXT'],
     ['business_expenses', 'import_line_id', 'INTEGER'],
+    ['stock_movements', 'event_id', 'INTEGER'],
     ['transactions', 'payment_method', 'TEXT']
   ]
   for (const [table, col, type] of ledgerAlters) {
@@ -338,7 +340,7 @@ export async function getBooksStartDate(db) {
  */
 export async function consumeFifo(db, {
   productId, quantity, movementType = 'sale', orderId = null, orderItemId = null, reason = null, occurredAt,
-  receivedOnOrBefore = null, recordUncosted = true
+  receivedOnOrBefore = null, recordUncosted = true, eventId = null
 }) {
   const when = occurredAt || new Date().toISOString()
   let remaining = Math.max(0, Number(quantity) || 0)
@@ -364,18 +366,18 @@ export async function consumeFifo(db, {
     if (!Number(upd.meta?.changes ?? 0)) continue
 
     await db.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(productId, lot.id, orderId, orderItemId, movementType, take, Number(lot.unit_cost_pence), when, reason).run()
+      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(productId, lot.id, orderId, orderItemId, movementType, take, Number(lot.unit_cost_pence), when, reason, eventId).run()
     totalCost += take * Number(lot.unit_cost_pence)
     remaining -= take
   }
 
   if (remaining > 0 && recordUncosted) {
     await db.prepare(`
-      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason)
-      VALUES (?, NULL, ?, ?, ?, ?, 0, ?, 'no_cost_batch')
-    `).bind(productId, orderId, orderItemId, movementType, remaining, when).run()
+      INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason, event_id)
+      VALUES (?, NULL, ?, ?, ?, ?, 0, ?, 'no_cost_batch', ?)
+    `).bind(productId, orderId, orderItemId, movementType, remaining, when, eventId).run()
   }
   return totalCost
 }
@@ -544,7 +546,7 @@ export async function receiveStock(db, input) {
   return { lot_id: lot.id, supplier_bill_id: billId }
 }
 
-/** Removes units from stock (damaged, lost, used as a prize) at FIFO cost. */
+/** Removes units from stock (damaged, lost, used for an event) at FIFO cost. event_id optionally links the write-off to an event. */
 export async function writeOffStock(db, input) {
   await ensureLedgerSchema(db)
   const productId = parseInt(input.product_id, 10)
@@ -552,6 +554,14 @@ export async function writeOffStock(db, input) {
   const reason = String(input.reason || '').trim().slice(0, 300) || 'Written off'
   if (!productId || productId <= 0) return { error: 'invalid_product_id' }
   if (!quantity || quantity <= 0) return { error: 'invalid_quantity' }
+
+  let eventId = null
+  if (input.event_id !== undefined && input.event_id !== null && String(input.event_id) !== '') {
+    eventId = parseInt(input.event_id, 10)
+    if (!eventId || eventId <= 0) return { error: 'invalid_event_id' }
+    const ev = await db.prepare('SELECT event_id FROM events WHERE event_id = ?').bind(eventId).first()
+    if (!ev) return { error: 'event_not_found' }
+  }
 
   const product = await db.prepare('SELECT id, cost_tracked FROM products WHERE id = ?').bind(productId).first()
   if (!product) return { error: 'product_not_found' }
@@ -566,8 +576,8 @@ export async function writeOffStock(db, input) {
   const occurredAt = parseLedgerDate(input.date)
     ? `${input.date}T12:00:00.000Z`
     : new Date().toISOString()
-  const cost = await consumeFifo(db, { productId, quantity, movementType: 'write_off', reason, occurredAt })
-  return { cost_pence: cost }
+  const cost = await consumeFifo(db, { productId, quantity, movementType: 'write_off', reason, occurredAt, eventId })
+  return { cost_pence: cost, event_id: eventId }
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,7 +1653,7 @@ async function applyFees(db, income) {
 
 async function collectMovements(db, from, to) {
   const { results } = await db.prepare(`
-    SELECT sm.product_id, sm.movement_type, sm.reason, sm.lot_id,
+    SELECT sm.product_id, sm.movement_type, sm.reason, sm.lot_id, sm.event_id,
            SUM(sm.quantity) AS quantity, SUM(sm.quantity * sm.unit_cost_pence) AS cost_pence,
            SUM(CASE WHEN sm.movement_type = 'write_off' AND sm.reason LIKE 'Event use%' THEN sm.quantity * sm.unit_cost_pence ELSE 0 END) AS event_cost_pence,
            p.name AS product_name
@@ -1653,7 +1663,7 @@ async function collectMovements(db, from, to) {
     WHERE ${movementRecognisedAtSql('sm', 'o')} IS NOT NULL
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) >= ?
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) <= ?
-    GROUP BY sm.product_id, sm.movement_type, sm.lot_id IS NULL
+    GROUP BY sm.product_id, sm.movement_type, sm.lot_id IS NULL, sm.event_id
   `).bind(from, to).all()
   return results || []
 }
@@ -1749,6 +1759,9 @@ export async function buildPnl(db, from, to) {
   let writeOffPence = 0
   let uncostedUnits = 0
   const writeOffs = new Map()
+  // Manual write-offs linked to an event: their cost also counts against that event.
+  // 'Event use' movements are attributed through their import expense instead.
+  const linkedEventWriteOffs = []
   for (const m of movements) {
     const cost = Number(m.cost_pence) || 0
     if (m.movement_type === 'sale') {
@@ -1766,6 +1779,9 @@ export async function buildPnl(db, from, to) {
       prev.units += Number(m.quantity) || 0
       prev.cost_pence += cost - eventCost
       if (prev.cost_pence > 0) writeOffs.set(m.product_id, prev)
+      if (m.event_id && !String(m.reason || '').startsWith('Event use')) {
+        linkedEventWriteOffs.push({ event_id: Number(m.event_id), cost })
+      }
     }
   }
 
@@ -1778,7 +1794,8 @@ export async function buildPnl(db, from, to) {
   // Per event: ticket revenue, fees and linked expenses
   const names = await eventNames(db, [
     ...income.tickets.map(t => t.event_id),
-    ...expenses.map(e => e.event_id)
+    ...expenses.map(e => e.event_id),
+    ...linkedEventWriteOffs.map(w => w.event_id)
   ])
   const events = new Map()
   const eventRow = (id) => {
@@ -1809,6 +1826,9 @@ export async function buildPnl(db, from, to) {
     const amt = Number(e.amount_pence) || 0
     expenseByCategory.set(e.category, (expenseByCategory.get(e.category) || 0) + amt)
     if (e.event_id && isPaidTicketEvent(names.get(Number(e.event_id)))) eventRow(e.event_id).cost_pence += amt
+  }
+  for (const w of linkedEventWriteOffs) {
+    if (isPaidTicketEvent(names.get(Number(w.event_id)))) eventRow(w.event_id).cost_pence += w.cost
   }
   const expensesPence = expenses.reduce((s, e) => s + (Number(e.amount_pence) || 0), 0)
   const eventGoodsPence = expenses.reduce((s, e) => s + (e.category === 'event_goods' ? Number(e.amount_pence) || 0 : 0), 0)
