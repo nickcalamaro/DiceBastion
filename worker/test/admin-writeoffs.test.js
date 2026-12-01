@@ -179,7 +179,7 @@ beforeAll(async () => {
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS finance_settings (key TEXT PRIMARY KEY, value TEXT)').run()
   await env.DB.prepare("INSERT OR IGNORE INTO finance_settings (key, value) VALUES ('books_start_date', '2026-01-01')").run()
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS memberships (id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT, plan TEXT)').run()
-  await env.DB.prepare('CREATE TABLE IF NOT EXISTS supplier_bills (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT, bill_date TEXT, reference TEXT, total_pence INTEGER, paid_date TEXT, paid_from TEXT)').run()
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS supplier_bills (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT, bill_date TEXT, reference TEXT, total_pence INTEGER, paid_date TEXT, paid_from TEXT, invoice_currency TEXT NOT NULL DEFAULT \'GBP\', settlement_amount_pence INTEGER)').run()
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS sumup_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, transaction_code TEXT, fee_pence INTEGER, amount_pence INTEGER)').run()
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS store_credit_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_type TEXT, delta_pence INTEGER, created_at TEXT)').run()
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS stock_import_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT, received_date TEXT, reference TEXT, receipt_url TEXT, receipt_key TEXT, paid_date TEXT, paid_from TEXT, supplier_bill_id INTEGER, invoice_currency TEXT, settlement_amount_pence INTEGER, foreign_goods_total_minor INTEGER)').run()
@@ -343,4 +343,41 @@ describe('buildPnl buckets event costs together', () => {
 async function getProduct2000() {
   return env.DB.prepare('SELECT stock_quantity FROM products WHERE id = 2000').first()
 }
+
+describe('buildPnl supplier bill extras', () => {
+  test('FX allocation remainder on a settled foreign bill is rounding, not a cost without stock', async () => {
+    // CubeGolem DE style bill: settlement 33746, lots 3x5171 + 3x6077 = 33744, 2p allocator remainder.
+    const bill = await env.DB.prepare(`
+      INSERT INTO supplier_bills (supplier, bill_date, reference, total_pence, invoice_currency, settlement_amount_pence)
+      VALUES ('CubeGolem DE', '2026-11-26', 'CGDEP-2026-01791', 33746, 'EUR', 33746) RETURNING id
+    `).first()
+    await env.DB.prepare(
+      'INSERT INTO stock_lots (product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence, supplier_bill_id) VALUES (2000, \'2026-11-26\', \'CubeGolem DE\', 3, 3, 5171, ?)'
+    ).bind(bill.id).run()
+    await env.DB.prepare(
+      'INSERT INTO stock_lots (product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence, supplier_bill_id) VALUES (2000, \'2026-11-26\', \'CubeGolem DE\', 3, 3, 6077, ?)'
+    ).bind(bill.id).run()
+
+    // GBP bill with a genuine carriage charge: total 10000, stock 8000, extra 2000.
+    const gbpBill = await env.DB.prepare(`
+      INSERT INTO supplier_bills (supplier, bill_date, reference, total_pence, invoice_currency)
+      VALUES ('UK Supplier', '2026-11-27', 'UK-1', 10000, 'GBP') RETURNING id
+    `).first()
+    await env.DB.prepare(
+      'INSERT INTO stock_lots (product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence, supplier_bill_id) VALUES (2000, \'2026-11-27\', \'UK Supplier\', 2, 2, 4000, ?)'
+    ).bind(gbpBill.id).run()
+
+    // Foreign bill with no stock received at all: still a real extra.
+    const emptyBill = await env.DB.prepare(`
+      INSERT INTO supplier_bills (supplier, bill_date, reference, total_pence, invoice_currency, settlement_amount_pence)
+      VALUES ('Card Market', '2026-11-28', 'CM-9', 50000, 'EUR', 50000) RETURNING id
+    `).first()
+
+    const pnl = await buildPnl(env.DB, '2026-11-01', '2026-12-01')
+    expect(Number(pnl.expenses.supplier_bill_extras_pence)).toBe(2000 + 50000)
+    const extras = pnl.bill_extras.map(b => Number(b.id)).sort()
+    expect(extras).toEqual([gbpBill.id, emptyBill.id].map(Number).sort())
+    expect(extras).not.toContain(Number(bill.id))
+  })
+})
 

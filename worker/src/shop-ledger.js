@@ -1669,17 +1669,33 @@ async function collectExpenses(db, from, to) {
   return results || []
 }
 
-/** Supplier bill amounts not matched by stock batches (delivery charges, bills without stock yet). */
+/**
+ * Supplier bill amounts not matched by stock batches (delivery charges, bills without stock yet).
+ * A foreign-currency bill carries the FX allocation remainder on its total so the bill still matches
+ * the settlement; that remainder is always smaller than the smallest lot on the bill, so a shortfall
+ * that small on a fully settled foreign bill is rounding, not a charge without stock.
+ */
 async function collectBillExtras(db, from, to) {
   const { results } = await db.prepare(`
-    SELECT b.id, b.supplier, b.bill_date, b.reference, b.total_pence,
-           COALESCE((SELECT SUM(l.quantity_received * l.unit_cost_pence) FROM stock_lots l WHERE l.supplier_bill_id = b.id), 0) AS stock_pence
+    SELECT b.id, b.supplier, b.bill_date, b.reference, b.total_pence, b.invoice_currency, b.settlement_amount_pence,
+           COALESCE((SELECT SUM(l.quantity_received * l.unit_cost_pence) FROM stock_lots l WHERE l.supplier_bill_id = b.id), 0) AS stock_pence,
+           (SELECT MIN(l.quantity_received) FROM stock_lots l WHERE l.supplier_bill_id = b.id) AS min_lot_quantity
     FROM supplier_bills b
     WHERE b.bill_date >= ? AND b.bill_date <= ?
   `).bind(from, to).all()
   return (results || [])
     .map(b => ({ ...b, extra_pence: Number(b.total_pence) - Number(b.stock_pence) }))
-    .filter(b => b.extra_pence !== 0)
+    .filter(b => {
+      if (b.extra_pence === 0) return false
+      if (isForeignInvoiceCurrency(b.invoice_currency)
+        && b.settlement_amount_pence != null
+        && Number(b.total_pence) === Number(b.settlement_amount_pence)
+        && b.extra_pence > 0
+        && b.extra_pence < Number(b.min_lot_quantity || 0)) {
+        return false
+      }
+      return true
+    })
 }
 
 /**
