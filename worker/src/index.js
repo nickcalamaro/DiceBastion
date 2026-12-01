@@ -7481,6 +7481,47 @@ app.post('/admin/stock/write-off', requireAdmin, requireAccountsOwner, async c =
   }
 })
 
+/** Undo a manual write-off: the items go back into stock (and their batch) and the movement is removed. */
+app.post('/admin/stock/write-offs/:id/undo', requireAdmin, requireAccountsOwner, async c => {
+  try {
+    const id = parseInt(c.req.param('id'), 10)
+    if (!id) return c.json({ error: 'invalid_id' }, 400)
+    await ensureLedgerSchema(c.env.DB)
+    const movement = await c.env.DB.prepare(`
+      SELECT id, product_id, quantity, lot_id, reason
+      FROM stock_movements
+      WHERE id = ? AND movement_type = 'write_off'
+    `).bind(id).first()
+    if (!movement) return c.json({ error: 'write_off_not_found' }, 404)
+    if (String(movement.reason || '').startsWith('Event use')) {
+      return c.json({
+        error: 'event_write_off',
+        message: 'Event use write-offs come from a receipt import. Remove that import line to undo it.'
+      }, 400)
+    }
+    const now = toIso(new Date())
+    const statements = [
+      c.env.DB.prepare('UPDATE products SET stock_quantity = stock_quantity + ?, updated_at = ? WHERE id = ?')
+        .bind(Number(movement.quantity) || 0, now, movement.product_id),
+      c.env.DB.prepare('DELETE FROM stock_movements WHERE id = ?').bind(id)
+    ]
+    if (movement.lot_id) {
+      statements.push(
+        c.env.DB.prepare('UPDATE stock_lots SET quantity_remaining = quantity_remaining + ? WHERE id = ?')
+          .bind(Number(movement.quantity) || 0, movement.lot_id)
+      )
+    }
+    await c.env.DB.batch(statements)
+    invalidateProductCategoryMetaCache()
+    const product = await c.env.DB.prepare('SELECT id, name, stock_quantity FROM products WHERE id = ?')
+      .bind(movement.product_id).first()
+    return c.json({ success: true, product: product || null })
+  } catch (e) {
+    console.error('[stock/write-offs/undo] ERROR:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
 app.get('/admin/stock/lots', requireAdmin, requireAccountsOwner, async c => {
   try {
     await ensureLedgerSchema(c.env.DB)
@@ -7643,7 +7684,18 @@ app.get('/admin/finance/expenses', requireAdmin, requireAccountsOwner, async c =
       ORDER BY event_datetime DESC
       LIMIT 300
     `).all()
-    return c.json({ expenses: results || [], events: events || [], categories: EXPENSE_CATEGORIES })
+    // Manual write-offs (event use lines already appear as event_goods expenses from their import)
+    const { results: writeOffs } = await c.env.DB.prepare(`
+      SELECT sm.id, sm.product_id, p.name AS product_name, sm.quantity, sm.unit_cost_pence,
+             sm.quantity * sm.unit_cost_pence AS cost_pence, sm.occurred_at, sm.reason, sm.lot_id
+      FROM stock_movements sm
+      LEFT JOIN products p ON p.id = sm.product_id
+      WHERE sm.movement_type = 'write_off'
+        AND sm.reason NOT LIKE 'Event use%'
+      ORDER BY sm.id DESC
+      LIMIT 200
+    `).all()
+    return c.json({ expenses: results || [], events: events || [], write_offs: writeOffs || [], categories: EXPENSE_CATEGORIES })
   } catch (e) {
     console.error('[finance/expenses] ERROR:', e)
     return c.json({ error: 'internal_error' }, 500)
@@ -11118,7 +11170,10 @@ app.get('/admin/orders', requireAdmin, async (c) => {
   }
 })
 
-/** Mark a shop order as delivered (or undelivered). */
+/** Payment methods accepted when a pay later order is marked delivered (how the customer finally paid). */
+const DELIVERY_PAYMENT_METHODS = ['cash', 'bank_transfer', 'sumup', 'store_credit']
+
+/** Mark a shop order as delivered (or undelivered). A pay later order can only be marked delivered with a payment method. */
 app.post('/admin/orders/:id/delivery-status', requireAdmin, async (c) => {
   try {
     const id = parseInt(c.req.param('id'), 10)
@@ -11130,7 +11185,10 @@ app.post('/admin/orders/:id/delivery-status', requireAdmin, async (c) => {
     }
 
     await ensureOrderPayLaterColumns(c.env.DB)
-    const order = await c.env.DB.prepare('SELECT id, sale_channel, name, email FROM orders WHERE id = ?').bind(id).first()
+    const order = await c.env.DB.prepare(`
+      SELECT id, sale_channel, name, email, IFNULL(pay_later, 0) AS pay_later
+      FROM orders WHERE id = ?
+    `).bind(id).first()
     if (!order) return c.json({ error: 'not_found' }, 404)
     const isDrinks =
       (order.name === 'Walk-in' || String(order.email || '').toLowerCase() === 'walk-in') &&
@@ -11139,17 +11197,36 @@ app.post('/admin/orders/:id/delivery-status', requireAdmin, async (c) => {
       return c.json({ error: 'not_shop_order', message: 'Drinks orders are not managed here' }, 400)
     }
 
+    let deliveryPaymentMethod = null
+    if (status === 'delivered' && Number(order.pay_later) === 1) {
+      const method = String(body.payment_method || '').toLowerCase().trim()
+      if (!method) {
+        return c.json({
+          error: 'payment_method_required',
+          message: 'Choose the payment method before marking a pay later order delivered.'
+        }, 400)
+      }
+      if (!DELIVERY_PAYMENT_METHODS.includes(method)) {
+        return c.json({
+          error: 'invalid_payment_method',
+          message: 'Choose cash, bank transfer, SumUp, or store credit.'
+        }, 400)
+      }
+      deliveryPaymentMethod = method
+    }
+
     const now = toIso(new Date())
     await c.env.DB.prepare(`
       UPDATE orders
       SET delivery_status = ?,
           delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE NULL END,
+          payment_method = COALESCE(?, payment_method),
           updated_at = ?
       WHERE id = ?
-    `).bind(status, status, now, now, id).run()
+    `).bind(status, status, now, deliveryPaymentMethod, now, id).run()
 
     const updated = await c.env.DB.prepare(`
-      SELECT id, order_number, delivery_status, updated_at FROM orders WHERE id = ?
+      SELECT id, order_number, delivery_status, payment_method, updated_at FROM orders WHERE id = ?
     `).bind(id).first()
     return c.json({ success: true, order: updated })
   } catch (e) {

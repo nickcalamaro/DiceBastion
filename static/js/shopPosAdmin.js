@@ -267,6 +267,57 @@
     });
   }
 
+  const DELIVERY_PAYMENT_METHODS = [
+    ['cash', 'Cash'],
+    ['bank_transfer', 'Bank transfer'],
+    ['sumup', 'SumUp'],
+    ['store_credit', 'Store credit']
+  ];
+
+  function normaliseDeliveryPaymentMethod(value) {
+    const m = String(value || '').toLowerCase().trim();
+    return DELIVERY_PAYMENT_METHODS.some(function (pair) { return pair[0] === m; }) ? m : null;
+  }
+
+  function askDeliveryPaymentMethod() {
+    return new Promise(function (resolve) {
+      let settled = false;
+      const finish = function (value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      if (!global.Modal || typeof global.Modal.form !== 'function') {
+        finish(normaliseDeliveryPaymentMethod(global.prompt('Payment method for this pay later order (cash, bank_transfer, sumup, store_credit)', '')));
+        return;
+      }
+      const modal = global.Modal.form({
+        title: 'Payment method',
+        size: 'sm',
+        submitText: 'Mark delivered',
+        formContent:
+          '<p class="admin-text-muted">This pay later order needs a payment method before it can be marked delivered.</p>' +
+          '<label class="form-label" for="delivered-payment-method">How did the customer pay?</label>' +
+          '<select id="delivered-payment-method" name="payment_method" class="form-select">' +
+          '<option value="">Select payment method…</option>' +
+          DELIVERY_PAYMENT_METHODS.map(function (pair) {
+            return '<option value="' + pair[0] + '">' + pair[1] + '</option>';
+          }).join('') +
+          '</select>',
+        validate: function (form) {
+          const input = form.querySelector('[name="payment_method"]');
+          if (!normaliseDeliveryPaymentMethod(input && input.value)) return 'Choose a payment method.';
+          return null;
+        },
+        onSubmit: function (formData) {
+          finish(normaliseDeliveryPaymentMethod(formData.get('payment_method')));
+          modal.close();
+        }
+      });
+      modal.options.onClose = function () { finish(null); };
+    });
+  }
+
   function deliveryLabel(status) {
     return String(status || 'undelivered').toLowerCase() === 'delivered' ? 'Delivered' : 'Undelivered';
   }
@@ -295,7 +346,7 @@
         const isPayLater = Number(o.pay_later) === 1;
         const deliveryAction = isDelivered
           ? '<button type="button" class="btn btn-secondary pos-mark-undelivered" data-order-id="' + o.id + '">Mark undelivered</button>'
-          : '<button type="button" class="btn btn-primary pos-mark-delivered" data-order-id="' + o.id + '">Mark delivered</button>';
+          : '<button type="button" class="btn btn-primary pos-mark-delivered" data-order-id="' + o.id + '" data-pay-later="' + (isPayLater ? '1' : '0') + '">Mark delivered</button>';
         const payLaterAction = isPayLater
           ? '<button type="button" class="btn btn-secondary pos-clear-pay-later" data-order-id="' + o.id + '">Clear pay later</button>'
           : '<button type="button" class="btn btn-secondary pos-mark-pay-later" data-order-id="' + o.id + '" data-customer-name="' + escapeHtml(o.name || '') + '">Pay later</button>';
@@ -320,9 +371,15 @@
     );
 
     list.querySelectorAll('.pos-mark-delivered, .pos-mark-undelivered').forEach(function (btn) {
-      btn.addEventListener('click', function () {
+      btn.addEventListener('click', async function () {
         const id = btn.getAttribute('data-order-id');
         const next = btn.classList.contains('pos-mark-delivered') ? 'delivered' : 'undelivered';
+        if (next === 'delivered' && btn.getAttribute('data-pay-later') === '1') {
+          const method = await askDeliveryPaymentMethod();
+          if (!method) return;
+          markDeliveryStatus(apiBase, sessionToken, id, next, method);
+          return;
+        }
         markDeliveryStatus(apiBase, sessionToken, id, next);
       });
     });
@@ -335,15 +392,17 @@
     });
   }
 
-  async function markDeliveryStatus(apiBase, sessionToken, orderId, deliveryStatus) {
+  async function markDeliveryStatus(apiBase, sessionToken, orderId, deliveryStatus, paymentMethod) {
     try {
+      const body = { delivery_status: deliveryStatus };
+      if (paymentMethod) body.payment_method = paymentMethod;
       const res = await fetch(apiBase + '/admin/orders/' + encodeURIComponent(orderId) + '/delivery-status', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Session-Token': sessionToken
         },
-        body: JSON.stringify({ delivery_status: deliveryStatus })
+        body: JSON.stringify(body)
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(data.message || data.error || res.statusText);

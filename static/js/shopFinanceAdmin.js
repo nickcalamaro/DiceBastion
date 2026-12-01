@@ -54,6 +54,7 @@
   let bsData = null;
   let bills = [];
   let expenses = [];
+  let writeOffs = [];
   let events = [];
   let sessions = [];
   let openSessionId = null;
@@ -651,6 +652,7 @@
     try {
       const data = await api('/admin/finance/expenses');
       expenses = data.expenses || [];
+      writeOffs = data.write_offs || [];
       events = data.events || [];
       renderExpenses();
       renderReceipts();
@@ -674,7 +676,24 @@
           smallBtn('finance-expense-edit', x.id, 'Edit') + smallBtn('finance-expense-delete', x.id, 'Delete')) + '</td></tr>';
       }).join(''),
       'No expenses recorded yet.'
-    );
+    ) + renderWriteOffs();
+  }
+
+  function renderWriteOffs() {
+    return '<h4 class="admin-section-heading" style="font-size: 1rem;">Stock write-offs</h4>' +
+      '<p class="admin-text-small admin-text-muted admin-mb-1">Written off at cost. They are counted as "Stock written off" in the profit and loss for their date.</p>' +
+      table(
+        [{ label: 'Date' }, { label: 'Product' }, { label: 'Qty', num: true }, { label: 'Reason' }, { label: 'Cost', num: true }, { label: '' }],
+        writeOffs.map(function (w) {
+          return '<tr><td style="white-space: nowrap;">' + esc(formatDate(w.occurred_at)) + '</td>' +
+            '<td>' + esc(w.product_name || ('Product ' + w.product_id)) + '</td>' +
+            '<td style="' + NUM + '">' + esc(w.quantity) + '</td>' +
+            '<td>' + esc(w.reason || '') + '</td>' +
+            '<td style="' + NUM + '">' + esc(gbp(w.cost_pence)) + '</td>' +
+            '<td style="white-space: nowrap;">' + smallBtn('finance-writeoff-undo', w.id, 'Undo') + '</td></tr>';
+        }).join(''),
+        'No stock write-offs recorded yet.'
+      );
   }
 
   function openExpenseForm(expense) {
@@ -1451,6 +1470,10 @@
         else if (btn.classList.contains('finance-expense-receipt')) viewReceipt('expense', id).catch(function (err) { setStatus(err.message); });
         else if (btn.classList.contains('finance-expense-delete')) {
           confirmDelete('Delete this expense?', function () { return api('/admin/finance/expenses/' + id, { method: 'DELETE' }); });
+        } else if (btn.classList.contains('finance-writeoff-undo')) {
+          confirmDelete('Undo this write-off? The items go back into stock and the cost leaves the accounts.', function () {
+            return api('/admin/stock/write-offs/' + id + '/undo', { method: 'POST' });
+          });
         } else if (btn.classList.contains('finance-session-open')) openSession(id);
         else if (btn.classList.contains('finance-session-receipt')) viewReceipt('import', id).catch(function (err) { setStatus(err.message); });
         else if (btn.classList.contains('finance-session-line-remove')) {

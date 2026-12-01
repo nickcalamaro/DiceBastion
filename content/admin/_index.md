@@ -15,9 +15,9 @@ showDate: false
 <script src="/js/shopCategoryAdmin.js?v=20260817b"></script>
 <script src="/js/shopProductAdmin.js?v=20261002a"></script>
 <script src="/js/shopFeaturedAdmin.js?v=20261125a"></script>
-<script src="/js/shopPosAdmin.js?v=20261120a"></script>
+<script src="/js/shopPosAdmin.js?v=20261201a"></script>
 <script src="/js/eventPosAdmin.js?v=20261109a"></script>
-<script src="/js/shopFinanceAdmin.js?v=20261121a"></script>
+<script src="/js/shopFinanceAdmin.js?v=20261201a"></script>
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
 <script src="/js/shopPreInvoiceAdmin.js?v=20261127a"></script>
 <script src="/js/buybackAdmin.js?v=20261122c"></script>
@@ -1151,7 +1151,7 @@ Pay later only
 Show delivered
 </label>
 </div>
-<p class="admin-text-muted admin-mb-1">Undelivered, paid shop orders only by default (online + POS). Failed or abandoned checkouts are hidden. Drinks sales are not listed here. Pay later still takes the stock when the order is paid, and stays out of the shop accounts until marked delivered. A customer name is required.</p>
+<p class="admin-text-muted admin-mb-1">Undelivered, paid shop orders only by default (online + POS). Failed or abandoned checkouts are hidden. Drinks sales are not listed here. Pay later still takes the stock when the order is paid, and stays out of the shop accounts until marked delivered. A customer name is required, and marking a pay later order delivered asks for the payment method the customer used.</p>
 <div id="orders-list"></div>
 </div>
 
