@@ -1,0 +1,105 @@
+/**
+ * Smart mailbox webhook ingress (MailerSend Inbound Routes).
+ *
+ * MailerSend receives mail for the secret address on the inbound subdomain
+ * (in.dicebastion.com, MX inbound.mailersend.net) and POSTs the parsed message
+ * to POST /api/inbound/cards/:secret. The :secret path segment is
+ * CARDS_INBOUND_WEBHOOK_SECRET — the bearer capability, same idea as the email
+ * recipient address. CARDS_INBOUND_ALLOWED_SENDERS optionally restricts senders.
+ *
+ * Accepts the MailerSend "inbound.message" payload: data.attachments[]
+ * (base64 content) and/or data.raw (raw MIME, parsed with postal-mime), plus a
+ * plain-text body that itself is a CSV.
+ */
+
+import PostalMime from 'postal-mime'
+import { importCsvParts } from './card-listings.js'
+import { extractCsvParts, notifyImportResult, senderAllowed } from './inbound-cards-email.js'
+
+function secretMatches(provided, expected) {
+  const a = String(provided || '')
+  const b = String(expected || '')
+  if (!b || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+function decodeBase64ToText(b64) {
+  const bin = atob(String(b64 || '').replace(/\s+/g, ''))
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return new TextDecoder().decode(bytes)
+}
+
+function firstEmail(value) {
+  if (!value) return ''
+  if (typeof value === 'string') return value
+  if (value.email) return String(value.email)
+  if (Array.isArray(value.data) && value.data[0]?.email) return String(value.data[0].email)
+  if (Array.isArray(value) && value[0]?.email) return String(value[0].email)
+  return ''
+}
+
+async function partsFromPayload(data) {
+  const parts = []
+  for (const att of data.attachments || []) {
+    const name = String(att.name || att.filename || '')
+    const type = String(att.type || att.content_type || att.contentType || '')
+    if (/\.csv$/i.test(name) || type.includes('csv')) {
+      parts.push({ filename: name || 'attachment.csv', text: decodeBase64ToText(att.content) })
+    }
+  }
+  if (!parts.length && data.raw) {
+    try {
+      const parsed = await new PostalMime().parse(String(data.raw))
+      parts.push(...extractCsvParts(parsed))
+    } catch (e) {
+      console.error('[inbound-cards-webhook] raw MIME parse failed:', e)
+    }
+  }
+  if (!parts.length && data.text && /^\s*name\s*,/i.test(String(data.text))) {
+    parts.push({ filename: 'message-body.csv', text: String(data.text) })
+  }
+  return parts
+}
+
+export function registerInboundCardsWebhook(app) {
+  app.post('/inbound/cards/:secret', async (c) => {
+    const expected = String(c.env.CARDS_INBOUND_WEBHOOK_SECRET || '')
+    if (!expected || !secretMatches(c.req.param('secret'), expected)) {
+      return c.json({ error: 'unauthorized' }, 401)
+    }
+    const body = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object') return c.json({ error: 'bad_json' }, 400)
+
+    const data = body.data && typeof body.data === 'object' ? body.data : body
+    const from = String(firstEmail(data.from) || firstEmail(data.sender) || '').trim().toLowerCase()
+    const to = String(firstEmail(data.recipients?.to) || (data.rcptTo?.[0]?.email || '') || '').trim().toLowerCase()
+    const subject = String(data.subject || '')
+
+    if (!senderAllowed(c.env, from)) {
+      return c.json({ error: 'sender_not_allowed' }, 403)
+    }
+
+    const parts = await partsFromPayload(data)
+    if (!parts.length) {
+      const result = await importCsvParts(c.env, [], { sender: from, recipient: to, subject, channel: 'webhook', source: 'email_import' })
+      await notifyImportResult(c.env, { from, subject, expected: to || 'inbound webhook', result, errorText: 'No CSV attachment found. Attach a ManaBox export (.csv).' })
+      return c.json({ ok: false, error: 'no_csv' })
+    }
+
+    const result = await importCsvParts(c.env, parts, {
+      sender: from, recipient: to, subject, channel: 'webhook', source: 'email_import'
+    })
+    await notifyImportResult(c.env, { from, subject, expected: to || 'inbound webhook', result })
+    return c.json({
+      ok: result.status !== 'error',
+      status: result.status,
+      rows_seen: result.rowsSeen,
+      rows_upserted: result.rowsUpserted,
+      rows_skipped: result.rowsSkipped,
+      errors: result.errors
+    })
+  })
+}

@@ -291,3 +291,63 @@ describe('inboundCardsAddress', () => {
     expect(inboundCardsAddress({ CARDS_INBOUND_ADDRESS: '  Foo@Bar.COM ' })).toBe('foo@bar.com')
   })
 })
+
+describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
+  const SECRET = 'whsec-test-secret'
+  const csv = 'Name,Set code,Quantity,ManaBox ID,Purchase price,Condition,Language,Purchase price currency\r\nSmaug the Magnificent,HOB,1,112925,21.13,NM,EN,EUR'
+
+  function payload(overrides = {}) {
+    return {
+      type: 'inbound.message',
+      data: {
+        object: 'message',
+        from: { email: 'jen@dicebastion.com' },
+        recipients: { to: { data: [{ email: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com' }] } },
+        subject: 'cards for sale',
+        attachments: [{ name: 'dice bastion.csv', type: 'text/csv', content: Buffer.from(csv, 'utf8').toString('base64') }],
+        ...overrides
+      }
+    }
+  }
+
+  function post(secret, body) {
+    return SELF.fetch(`https://localhost/inbound/cards/${secret}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+  }
+
+  test('rejects a wrong secret', async () => {
+    const res = await post('wrong-secret', payload())
+    expect(res.status).toBe(401)
+  })
+
+  test('imports attachments from a MailerSend payload and audits the import', async () => {
+    const res = await post(SECRET, payload())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    const row = await env.DB.prepare(`SELECT * FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()
+    expect(row).toBeTruthy()
+    expect(row.source).toBe('email_import')
+    const audit = await env.DB.prepare(`SELECT * FROM card_listing_imports WHERE channel = 'webhook' ORDER BY id DESC LIMIT 1`).first()
+    expect(audit.status).toBe('ok')
+    expect(audit.sender).toBe('jen@dicebastion.com')
+    expect(audit.file_names).toContain('dice bastion.csv')
+  })
+
+  test('rejects senders not on the allowlist', async () => {
+    const res = await post(SECRET, payload({ from: { email: 'attacker@example.com' } }))
+    expect(res.status).toBe(403)
+  })
+
+  test('reports no_csv for payloads without a CSV', async () => {
+    const res = await post(SECRET, payload({ attachments: [], text: 'just a note' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(false)
+    expect(body.error).toBe('no_csv')
+  })
+})

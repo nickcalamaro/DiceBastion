@@ -26,6 +26,7 @@ import {
 
 export const LISTINGS_MAX_ROWS = 400
 export const LISTINGS_MAX_CHARS = 1_000_000
+export const LISTINGS_MAX_FILES = 10
 const LISTINGS_MAX_ASK_PENCE = 10_000_000 // £100k ceiling for a single card
 
 /**
@@ -187,6 +188,60 @@ export async function upsertListings(env, lines, { source = 'email_import', impo
     }
   }
   return { upserted, skipped, errors }
+}
+
+/**
+ * Shared import pipeline used by both the email handler and the MailerSend
+ * inbound webhook: parse each CSV part and upsert the rows.
+ * parts: [{ filename, text }]; meta: { sender, recipient, subject, channel }
+ */
+export async function importCsvParts(env, parts, meta) {
+  if (!parts.length) {
+    const importId = await recordImport(env, {
+      sender: meta.sender, recipient: meta.recipient, subject: meta.subject,
+      channel: meta.channel || 'email', file_names: [], status: 'error', errors: ['no_csv']
+    }).catch(() => null)
+    return { importId, rowsSeen: 0, rowsUpserted: 0, rowsSkipped: 0, errors: ['no_csv'], status: 'error' }
+  }
+  const importId = await recordImport(env, {
+    sender: meta.sender,
+    recipient: meta.recipient,
+    subject: meta.subject,
+    channel: meta.channel || 'email',
+    file_names: parts.map(p => p.filename),
+    status: 'processing'
+  }).catch(() => null)
+
+  let rowsSeen = 0
+  let rowsUpserted = 0
+  let rowsSkipped = 0
+  const errors = []
+
+  for (const part of parts.slice(0, LISTINGS_MAX_FILES)) {
+    if (part.text.length > LISTINGS_MAX_CHARS) {
+      rowsSkipped++
+      errors.push(`${part.filename}: csv_too_large`)
+      continue
+    }
+    const result = parseListingCsv(part.text)
+    if (!result.ok) {
+      rowsSkipped++
+      errors.push(`${part.filename}: ${result.error}`)
+      continue
+    }
+    rowsSeen += result.lines.length
+    errors.push(...(result.errors || []).map(e => `${part.filename}: ${e}`))
+    const upserted = await upsertListings(env, result.lines, { source: meta.source || 'email_import', importId })
+    rowsUpserted += upserted.upserted
+    rowsSkipped += upserted.skipped
+    errors.push(...(upserted.errors || []))
+  }
+
+  const status = errors.length ? (rowsUpserted ? 'partial' : 'error') : 'ok'
+  if (importId) {
+    await updateImport(env, importId, { rows_seen: rowsSeen, rows_upserted: rowsUpserted, rows_skipped: rowsSkipped, status, errors }).catch(() => null)
+  }
+  return { importId, rowsSeen, rowsUpserted, rowsSkipped, errors, status }
 }
 
 export async function recordImport(env, fields) {

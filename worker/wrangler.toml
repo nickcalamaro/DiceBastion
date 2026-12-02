@@ -70,8 +70,9 @@ INDEXNOW_KEY = "4d1ce8a5701f9b2c6e3a7d0f8b1c4e92"
 # - GOOGLE_SA_KEY (Google Indexing API service account JSON)
 # - BOOKING_SAME_DAY_WHATSAPP (JSON: [{"name":"Nicky","url":"https://wa.me/+34711042604"}, ...])
 # - SCRYDEX_API_KEY / SCRYDEX_TEAM_ID (Riftbound card search via Scrydex; optional until onboarded)
-# - CARDS_INBOUND_ADDRESS (smart-mailbox recipient for card-listing CSVs, e.g. <random>@in.dicebastion.com)
+# - CARDS_INBOUND_WEBHOOK_SECRET (MailerSend inbound webhook URL secret; see docs/smart-mailbox-cards.md)
 # - CARDS_INBOUND_ALLOWED_SENDERS (comma-separated sender allowlist for the smart mailbox)
+# - CARDS_INBOUND_ADDRESS (optional, only for the Cloudflare Email Workers ingress: <random>@in.dicebastion.com)
 # - CARD_LISTINGS_GBP_PER_EUR / CARD_LISTINGS_MARKUP_PERCENT (optional listing-price defaults; see docs/smart-mailbox-cards.md)
 
 # Cron trigger for membership renewals (daily at 2 AM UTC)

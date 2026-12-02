@@ -1,5 +1,5 @@
 /**
- * Smart mailbox for card listings.
+ * Smart mailbox for card listings (Cloudflare Email Workers ingress).
  *
  * Cloudflare Email Routing sends mail for the secret address
  * (env CARDS_INBOUND_ADDRESS, e.g. wouiy...@in.dicebastion.com) to this
@@ -7,19 +7,16 @@
  * capability; CARDS_INBOUND_ALLOWED_SENDERS optionally restricts which sender
  * addresses may post. CSV attachments (ManaBox export) are parsed and
  * upserted into card_listings, and the sender gets a confirmation email.
+ *
+ * NOTE: if Cloudflare zone-level Email Routing cannot be enabled (apex MX is
+ * Zoho), the same pipeline is exposed as a MailerSend inbound webhook in
+ * inbound-cards-webhook.js — see docs/smart-mailbox-cards.md.
  */
 
 import PostalMime from 'postal-mime'
-import {
-  parseListingCsv,
-  upsertListings,
-  recordImport,
-  updateImport,
-  LISTINGS_MAX_CHARS
-} from './card-listings.js'
+import { importCsvParts } from './card-listings.js'
 
 const MAX_RAW_BYTES = 5_000_000
-const MAX_FILES = 10
 
 export function inboundCardsAddress(env) {
   return String(env.CARDS_INBOUND_ADDRESS || '').trim().toLowerCase()
@@ -32,8 +29,13 @@ export function inboundAllowedSenders(env) {
     .filter(Boolean)
 }
 
+export function senderAllowed(env, from) {
+  const allowed = inboundAllowedSenders(env)
+  return !allowed.length || allowed.includes(String(from || '').trim().toLowerCase())
+}
+
 /** Minimal MailerSend send for replies/notifications (skips without API key). */
-async function sendMail(env, { to, subject, text, emailType = 'card_listing_import' }) {
+export async function sendMail(env, { to, subject, text, emailType = 'card_listing_import' }) {
   if (!env.MAILERSEND_API_KEY || !to) return { skipped: true }
   try {
     const res = await fetch('https://api.mailersend.com/v1/email', {
@@ -65,7 +67,7 @@ async function sendMail(env, { to, subject, text, emailType = 'card_listing_impo
   }
 }
 
-function extractCsvParts(parsed) {
+export function extractCsvParts(parsed) {
   const parts = []
   for (const att of parsed.attachments || []) {
     const name = String(att.filename || '')
@@ -79,6 +81,29 @@ function extractCsvParts(parsed) {
     parts.push({ filename: 'message-body.csv', text: parsed.text })
   }
   return parts
+}
+
+/** Confirmation/failure reply + staff notification after an import attempt. */
+export async function notifyImportResult(env, { from, subject, expected, result, errorText }) {
+  const summary = errorText
+    ? `Your card list could not be imported.\n\n${errorText}\n\nSend a ManaBox CSV export (one .csv attachment) to ${expected}.`
+    : `Card import ${result.status === 'ok' ? 'complete' : result.status}: ` +
+      `${result.rowsUpserted} listing(s) added/updated, ${result.rowsSkipped} skipped` +
+      (result.errors.length ? `\n\nNotes:\n${result.errors.slice(0, 20).join('\n')}` : '') +
+      `\n\nListed cards appear on https://shop.dicebastion.com/cards/`
+  await sendMail(env, {
+    to: from,
+    subject: (errorText ? `Dice Bastion card import failed: ${subject}` : `Dice Bastion card import: ${result.status}`).slice(0, 200),
+    text: summary
+  })
+  const staff = String(env.BUYBACK_NOTIFY_EMAIL || env.SUPPORT_CONTACT_EMAIL || '').trim().toLowerCase()
+  if (staff && staff !== String(from || '').toLowerCase()) {
+    await sendMail(env, {
+      to: staff,
+      subject: `[cards-in] import from ${from}: ${errorText ? 'failed' : result.status}`.slice(0, 200),
+      text: summary
+    })
+  }
 }
 
 /**
@@ -97,8 +122,7 @@ export async function handleInboundCardsEmail(message, env, ctx) {
     message.setReject('Unknown recipient')
     return
   }
-  const allowed = inboundAllowedSenders(env)
-  if (allowed.length && !allowed.includes(from)) {
+  if (!senderAllowed(env, from)) {
     message.setReject('Sender not allowed')
     return
   }
@@ -114,20 +138,9 @@ export async function handleInboundCardsEmail(message, env, ctx) {
     return
   }
 
-  const fail = async (code, errors) => {
-    await recordImport(env, {
-      sender: from, recipient: to, subject, channel: 'email',
-      file_names: [], status: 'error', errors: [code, ...errors]
-    }).catch(() => null)
-    await sendMail(env, {
-      to: from,
-      subject: `Dice Bastion card import failed: ${subject}`.slice(0, 200),
-      text: `Your card list could not be imported.\n\n${[code, ...errors].join('\n')}\n\nSend a ManaBox CSV export (one .csv attachment) to ${expected}.`
-    })
-  }
-
   if (raw.byteLength > MAX_RAW_BYTES) {
-    await fail('too_large', ['Message too large (max 5 MB).'])
+    const result = { rowsUpserted: 0, rowsSkipped: 0, errors: ['too_large: message over 5 MB'] }
+    await notifyImportResult(env, { from, subject, expected, result, errorText: 'Message too large (max 5 MB).' })
     return
   }
 
@@ -136,65 +149,19 @@ export async function handleInboundCardsEmail(message, env, ctx) {
     parsed = await new PostalMime().parse(new Uint8Array(raw))
   } catch (e) {
     console.error('[inbound-cards] MIME parse failed:', e)
-    await fail('bad_message', ['Message could not be parsed.'])
+    await notifyImportResult(env, { from, subject, expected, result: { rowsUpserted: 0, rowsSkipped: 0, errors: ['bad_message'] }, errorText: 'Message could not be parsed.' })
     return
   }
 
-  const parts = extractCsvParts(parsed).slice(0, MAX_FILES)
+  const parts = extractCsvParts(parsed)
   if (!parts.length) {
-    await fail('no_csv', ['No CSV attachment found. Attach a ManaBox export (.csv).'])
+    const result = await importCsvParts(env, [], { sender: from, recipient: to, subject, channel: 'email', source: 'email_import' })
+    await notifyImportResult(env, { from, subject, expected, result, errorText: 'No CSV attachment found. Attach a ManaBox export (.csv).' })
     return
   }
 
-  const importId = await recordImport(env, {
-    sender: from, recipient: to, subject, channel: 'email',
-    file_names: parts.map(p => p.filename), status: 'processing'
-  }).catch(() => null)
-
-  let rowsSeen = 0
-  let rowsUpserted = 0
-  let rowsSkipped = 0
-  const errors = []
-
-  for (const part of parts) {
-    if (part.text.length > LISTINGS_MAX_CHARS) {
-      rowsSkipped++
-      errors.push(`${part.filename}: csv_too_large`)
-      continue
-    }
-    const result = parseListingCsv(part.text)
-    if (!result.ok) {
-      rowsSkipped++
-      errors.push(`${part.filename}: ${result.error}`)
-      continue
-    }
-    rowsSeen += result.lines.length
-    errors.push(...(result.errors || []).map(e => `${part.filename}: ${e}`))
-    const upserted = await upsertListings(env, result.lines, { source: 'email_import', importId })
-    rowsUpserted += upserted.upserted
-    rowsSkipped += upserted.skipped
-    errors.push(...(upserted.errors || []))
-  }
-
-  const status = errors.length ? (rowsUpserted ? 'partial' : 'error') : 'ok'
-  if (importId) {
-    await updateImport(env, importId, { rows_seen: rowsSeen, rows_upserted: rowsUpserted, rows_skipped: rowsSkipped, status, errors }).catch(() => null)
-  }
-
-  const summary =
-    `Card import ${status === 'ok' ? 'complete' : status}: ` +
-    `${rowsUpserted} listing(s) added/updated, ${rowsSkipped} skipped` +
-    (errors.length ? `\n\nNotes:\n${errors.slice(0, 20).join('\n')}` : '') +
-    `\n\nListed cards appear on https://shop.dicebastion.com/cards/`
-
-  await sendMail(env, { to: from, subject: `Dice Bastion card import: ${status}`.slice(0, 200), text: summary })
-
-  const staff = String(env.BUYBACK_NOTIFY_EMAIL || env.SUPPORT_CONTACT_EMAIL || '').trim().toLowerCase()
-  if (staff && staff !== from) {
-    await sendMail(env, {
-      to: staff,
-      subject: `[cards-in] import from ${from}: ${status}`.slice(0, 200),
-      text: summary
-    })
-  }
+  const result = await importCsvParts(env, parts, {
+    sender: from, recipient: to, subject, channel: 'email', source: 'email_import'
+  })
+  await notifyImportResult(env, { from, subject, expected, result })
 }

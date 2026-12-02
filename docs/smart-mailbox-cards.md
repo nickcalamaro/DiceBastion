@@ -1,111 +1,93 @@
 # Smart mailbox for card listings ("cards for sale")
 
 Email a ManaBox CSV export to a secret address and the Worker adds/updates the
-matching rows in `card_listings`, which are shown on
-`https://shop.dicebastion.com/cards/` via `GET /api/cards/for-sale`.
+matching rows in `card_listings`, shown on `https://shop.dicebastion.com/cards/`
+via `GET /api/cards/for-sale`.
 
 ```
 ManaBox CSV export
   → email to wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com   (Zoho alias + forward)
   → forwarded to wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com
-  → Cloudflare Email Routing (MX on `in.dicebastion.com`) → Email Worker `dicebastion-memberships`
-  → email() handler: auth check, MIME parse (postal-mime), CSV parse, D1 upsert
-  → confirmation reply via MailerSend + audit row in card_listing_imports
+  → MailerSend Inbound Route (MX on in.dicebastion.com → inbound.mailersend.net)
+  → webhook POST https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>
+  → CSV parse, D1 upsert, audit row in card_listing_imports
+  → confirmation reply via MailerSend to the sender (+ staff copy)
 ```
 
-Code: `worker/src/inbound-cards-email.js` (email handler),
+Why MailerSend and not Cloudflare Email Routing: Cloudflare refuses to enable
+Email Routing on a zone whose apex MX is a third party (error 2008 "Non-
+Cloudflare MX records exist"), and dicebastion.com receives mail via Zoho. So
+the apex stays on Zoho and only the `in.dicebastion.com` subdomain points at
+MailerSend. (If you ever move apex receiving to Cloudflare, the worker's
+`email()` handler in `worker/src/inbound-cards-email.js` is an equivalent
+ingress — route the address to the `dicebastion-memberships` worker.)
+
+Code: `worker/src/inbound-cards-webhook.js` (webhook route),
 `worker/src/card-listings.js` (CSV parse, upsert, routes),
 migration `worker/migrations/0027_card_listings.sql`.
 
-## 1. DNS (Cloudflare) — apex stays on Zoho
+## 1. DNS (done) — apex stays on Zoho
 
-`dicebastion.com` receives mail via Zoho (`mx.zoho.eu`). Leave the apex MX, SPF
-(`v=spf1 include:zohomail.eu include:_spf.mailersend.net ~all`) and DKIM records
-untouched. Add a dedicated subdomain for worker-bound mail, as normal DNS
-records on `in.dicebastion.com` only:
+- `dicebastion.com` apex MX stays `mx.zoho.eu` / `mx2` / `mx3`; apex SPF stays
+  `v=spf1 include:zohomail.eu include:_spf.mailersend.net ~all`. Nothing changes
+  for existing mail.
+- `in.dicebastion.com` (DNS-only records):
+  - MX → `inbound.mailersend.net`, priority 10
+  - TXT → `v=spf1 include:_spf.mailersend.net ~all`
 
-| Type | Name | Value | Priority |
-|------|------|-------|----------|
-| MX | `in.dicebastion.com` | `route1.mx.cloudflare.net` | 10 |
-| MX | `in.dicebastion.com` | `route2.mx.cloudflare.net` | 20 |
-| MX | `in.dicebastion.com` | `route3.mx.cloudflare.net` | 30 |
-| TXT | `in.dicebastion.com` | `v=spf1 include:_spf.mx.cloudflare.net ~all` | — |
+## 2. MailerSend — create the inbound route
 
-## 2. Enable Email Routing via API (skip the dashboard apex onboarding)
+Dashboard (app.mailersend.com) → Inbound Routes → Add route, or API
+`POST https://api.mailersend.com/v1/inbound` with your MailerSend API token:
 
-The dashboard's "Onboard domain" flow tries to write apex MX/SPF/DKIM records
-and fails with "Existing non-Cloudflare MX records conflict" while Zoho MX is
-present. Do NOT remove the Zoho MX and do not apply those apex records (the
-suggested apex SPF would drop `zohomail.eu` / `_spf.mailersend.net` and break
-sending). Enable only the zone feature via the API — it changes no DNS records:
+- Domain: `dicebastion.com` (your verified sending domain), inbound domain:
+  `in.dicebastion.com`
+- Catch filter: `catch_recipient` **equal**
+  `wouiy5y2u35ygn23857hnt2378n2378` (so only the secret address triggers;
+  or `match_all` on the subdomain if you prefer catch-all)
+- Forward: type **webhook**, URL
+  `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`
+  (pick a long random secret, set it as a worker secret in step 4), enable
+  **include attachments** (CSVs arrive base64 in `data.attachments[]`), and
+  set a forward secret if you want signature verification.
+- Enable the route. MailerSend verifies the MX record on the inbound domain.
 
-```bash
-CF_API_TOKEN=<token with Zone:Zone:Read, Zone:DNS:Edit, Zone:Email Routing:Edit on dicebastion.com>
-API="https://api.cloudflare.com/client/v4"
-H=(-H "Authorization: Bearer $CF_API_TOKEN" -H "Content-Type: application/json")
-ZONE_ID=$(curl -s "$API/zones?name=dicebastion.com" "${H[@]}" | jq -r '.result[0].id')
-SECRET="wouiy5y2u35ygn23857hnt2378n2378"
+## 3. Zoho — make the exact @dicebastion.com address reach the subdomain
 
-# 2a. Enable the Email Routing feature for the zone (no DNS changes)
-curl -s -X POST "$API/zones/$ZONE_ID/email/routing" "${H[@]}" -d '{"enabled": true}' | jq '{success, enabled: .result.enabled}'
-
-# 2b. DNS records on the subdomain only (created in step 1 via UI, or here)
-for mx in route1.mx.cloudflare.net route2.mx.cloudflare.net route3.mx.cloudflare.net; do
-  curl -s -X POST "$API/zones/$ZONE_ID/dns_records" "${H[@]}" \
-    -d "{\"type\":\"MX\",\"name\":\"in.dicebastion.com\",\"content\":\"$mx\",\"ttl\":1,\"proxied\":false}" | jq '.success'
-done
-curl -s -X POST "$API/zones/$ZONE_ID/dns_records" "${H[@]}" \
-  -d '{"type":"TXT","name":"in.dicebastion.com","content":"v=spf1 include:_spf.mx.cloudflare.net ~all","ttl":1,"proxied":false}' | jq '.success'
-
-# 2c. Route the secret address to the Worker
-curl -s -X POST "$API/zones/$ZONE_ID/email/routing/rules" "${H[@]}" -d '{
-  "name": "cards smart mailbox", "enabled": true,
-  "matchers": [{ "type": "literal", "field": "to", "value": "'"$SECRET"'@in.dicebastion.com" }],
-  "actions":  [{ "type": "worker", "value": "dicebastion-memberships" }]
-}' | jq '{success, rule: .result}'
-```
-
-Equivalent dashboard path once routing is enabled: Email → Email Routing →
-Custom addresses → `wouiy...@in.dicebastion.com` → destination **Send to a
-Worker** → `dicebastion-memberships` (subdomain addresses are supported as long
-as the subdomain has the MX records). A catch-all `*@in.dicebastion.com` rule
-works too, but a single unguessable address is tighter.
-
-## 3. Zoho — make the exact @dicebastion.com address reach the worker
-
-1. In Zoho Mail admin, add `wouiy5y2u35ygn23857hnt2378n2378` as an alias on the
-   owning mailbox (e.g. `jen@dicebastion.com`), or create a group address.
-2. Add an email filter / routing rule: if recipient equals that address, forward
-   to `wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com`. Zoho may require
-   the external forwarding address to be confirmed, and an admin may need to
-   allow external forwarding in the mail policy.
-3. Optional: keep a copy in the Zoho mailbox for the audit trail.
+1. Zoho Mail admin: add `wouiy5y2u35ygn23857hnt2378n2378` as an alias on the
+   owning mailbox (e.g. `jen@dicebastion.com`), or a group address.
+2. Email filter / routing rule: if recipient equals that address, forward to
+   `wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com` (external forwarding
+   may need confirming + admin allowance in Zoho).
+3. Optional: keep a copy in the Zoho mailbox.
 
 ## 4. Worker secrets, migration, deploy
 
 ```bash
 cd worker
-wrangler secret put CARDS_INBOUND_ADDRESS          # wouiy...@in.dicebastion.com (the capability)
-wrangler secret put CARDS_INBOUND_ALLOWED_SENDERS  # e.g. jen@dicebastion.com,ncalamaro@gmail.com
+wrangler secret put CARDS_INBOUND_WEBHOOK_SECRET   # the long random URL secret
+wrangler secret put CARDS_INBOUND_ALLOWED_SENDERS   # e.g. jen@dicebastion.com,ncalamaro@gmail.com
 # optional pricing defaults:
 # wrangler secret put CARD_LISTINGS_GBP_PER_EUR     # default 0.85
 # wrangler secret put CARD_LISTINGS_MARKUP_PERCENT  # default 0 (e.g. 20 for +20%)
+# optional, only if using the Cloudflare Email Workers ingress instead:
+# wrangler secret put CARDS_INBOUND_ADDRESS         # <random>@in.dicebastion.com
 wrangler d1 execute dicebastion --remote --file=migrations/0027_card_listings.sql
 wrangler deploy   # or push to master; .github/workflows/test-deploy.yml runs tests then deploys
 ```
 
-No SMTP credentials needed: outbound (confirmation replies, staff notifications)
-uses the existing `MAILERSEND_API_KEY`; inbound needs only the MX records above.
+No SMTP credentials needed: outbound replies use the existing
+`MAILERSEND_API_KEY`; inbound is MX + MailerSend inbound route.
 
 ## 5. Sending a list
 
-- Email: attach the ManaBox CSV export to an email to
-  `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com`. The sender gets a
-  confirmation email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
+- Email: attach the ManaBox CSV export and send to
+  `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com`. Sender gets a confirmation
+  email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
   `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message, 10 CSV files,
   1 MB and 400 rows per file.
 - HTTP API (once deployed): `POST https://dicebastion.com/api/admin/cards/import`
-  with `X-Admin-Key` and either a raw `text/csv` body or `{"csv": "..."}` JSON:
+  with `X-Admin-Key` and a raw `text/csv` body or `{"csv": "..."}` JSON:
 
 ```bash
 curl -X POST https://dicebastion.com/api/admin/cards/import \
@@ -113,27 +95,27 @@ curl -X POST https://dicebastion.com/api/admin/cards/import \
   --data-binary @"dice bastion.csv"
 ```
 
-Import semantics: rows are upserted by ManaBox ID (else Scryfall ID + foil +
-condition + language), so re-sending an updated export updates quantities and
+Import semantics: rows upsert by ManaBox ID (else Scryfall ID + foil +
+condition + language); re-sending an updated export updates quantities and
 re-activates listings. Cards missing from a new CSV are NOT delisted. Default
-ask price = purchase price converted to GBP (`CARD_LISTINGS_GBP_PER_EUR` for EUR
-files) plus `CARD_LISTINGS_MARKUP_PERCENT`; other currencies list as "Price on
-request". Once you edit a price in admin, that row is locked and future imports
-keep your price.
+ask price = purchase price converted to GBP (`CARD_LISTINGS_GBP_PER_EUR` for
+EUR files) plus `CARD_LISTINGS_MARKUP_PERCENT`; other currencies list as
+"Price on request". A price you edit in admin is locked and survives imports.
 
 ## Security model
 
-- The unguessable recipient address is the bearer capability. Keep it secret;
-  rotate by creating a new custom address and updating `CARDS_INBOUND_ADDRESS`.
-- `CARDS_INBOUND_ALLOWED_SENDERS` (recommended) restricts which senders may
-  post. Unauthorised mail is rejected with `message.setReject(...)` (bounced);
-  nothing is written.
+- The webhook URL contains a long random secret (`CARDS_INBOUND_WEBHOOK_SECRET`,
+  compared in constant time); without it the endpoint 401s. Rotate by changing
+  both the secret and the MailerSend route URL.
+- `CARDS_INBOUND_ALLOWED_SENDERS` (recommended) restricts which sender addresses
+  may post (403 otherwise).
 - Every import (success or failure) is recorded in `card_listing_imports`.
 
 ## HTTP endpoints
 
 | Method | Path (via `https://dicebastion.com/api`) | Auth | Purpose |
 |--------|-------------------------------------------|------|---------|
+| POST | `/inbound/cards/:secret` | URL secret | MailerSend inbound webhook |
 | GET | `/cards/for-sale?q=&set=&foil=&condition=&min_pence=&max_pence=&limit=&offset=` | public | Catalogue for `/cards/` page |
 | GET | `/admin/cards/listings` | admin | All listings incl. inactive |
 | PATCH | `/admin/cards/listings/:id` | admin | `{ ask_price_pence | ask_price, is_active, quantity, notes }` |
@@ -146,5 +128,5 @@ Admin auth is the usual `X-Admin-Key` header or admin session.
 ## Testing
 
 `worker/src/card-listings.test.js` covers the CSV parser, upsert/lock behaviour,
-the email handler (auth rejections + attachment import + audit row) and the
-public route: `cd worker && npx vitest run`.
+the email handler, the MailerSend webhook (auth, sender allowlist, attachment
+import, audit) and the public route: `cd worker && npx vitest run`.
