@@ -91,6 +91,8 @@ import { buildAccountsPack, buildAccountsSummaryPdf } from './accounts-pack.js'
 import { cleanSummaryNote } from './accounts-summary.js'
 import { registerInvoiceImportRoutes } from './invoice-import.js'
 import { registerAdminImageProxyRoute } from './admin-image-proxy.js'
+import { registerCardListingRoutes } from './card-listings.js'
+import { handleInboundCardsEmail } from './inbound-cards-email.js'
 
 // Replace generic cors with strict configurable CORS + debug logging
 const app = new Hono()
@@ -7985,6 +7987,7 @@ app.delete('/admin/finance/import-sessions/:id/lines/:lineId', requireAdmin, req
 registerAdminImageProxyRoute(app, { requireAdmin })
 
 registerInvoiceImportRoutes(app, { requireAdmin, requireAccountsOwner })
+registerCardListingRoutes(app, { requireAdmin })
 
 app.post('/admin/finance/receipts', requireAdmin, requireAccountsOwner, async c => {
   try {
@@ -16814,6 +16817,15 @@ export default {
 
     // Non-route requests (workers.dev API calls, etc.) → normal Hono handling
     return app.fetch(request, env, ctx)
+  },
+
+  /**
+   * Smart mailbox: Cloudflare Email Routing sends mail for the secret
+   * CARDS_INBOUND_ADDRESS to this handler, which imports ManaBox CSV
+   * attachments as cards-for-sale listings.
+   */
+  async email(message, env, ctx) {
+    return handleInboundCardsEmail(message, env, ctx)
   },
   scheduled: handleScheduled
 }

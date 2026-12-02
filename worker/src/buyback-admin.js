@@ -33,7 +33,7 @@ export function parseBuybackPounds(input) {
 
 const TRADE_IN_MAX_ROWS = 400
 const TRADE_IN_MAX_CHARS = 1_000_000
-const CONDITION_FROM_FILE = {
+export const CONDITION_FROM_FILE = {
   mint: 'MT',
   near_mint: 'NM',
   excellent: 'EX',
@@ -46,7 +46,7 @@ const CONDITION_FROM_FILE = {
   poor: 'PO',
   damaged: 'PO'
 }
-const languageCodes = new Set(BUYBACK_LANGUAGES.map(row => row.code))
+export const languageCodes = new Set(BUYBACK_LANGUAGES.map(row => row.code))
 
 /** Whole percent from 30 to 150. */
 export function parseTradeInRate(input) {
@@ -75,7 +75,7 @@ export function parseGbpPerUnit(input, currency) {
   return n
 }
 
-function parseCsvTable(text) {
+export function parseCsvTable(text) {
   const src = String(text || '').replace(/^\uFEFF/, '')
   const rows = []
   let row = []
@@ -117,7 +117,7 @@ function parseCsvTable(text) {
   return rows.filter(cols => cols.some(value => String(value).trim()))
 }
 
-function headerMap(headers) {
+export function headerMap(headers) {
   const map = new Map()
   headers.forEach((header, index) => {
     map.set(String(header || '').trim().toLowerCase(), index)
@@ -125,13 +125,13 @@ function headerMap(headers) {
   return map
 }
 
-function csvCell(row, map, name) {
+export function csvCell(row, map, name) {
   const index = map.get(name)
   if (index == null) return ''
   return String(row[index] ?? '').trim()
 }
 
-function parseMajorPrice(value) {
+export function parseMajorPrice(value) {
   let s = String(value ?? '').trim().replace(/[£€$\s]/g, '')
   if (!s) return null
   if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '')
@@ -142,7 +142,7 @@ function parseMajorPrice(value) {
   return n
 }
 
-function fileFlag(value) {
+export function fileFlag(value) {
   const s = String(value ?? '').trim().toLowerCase()
   return s === 'true' || s === '1' || s === 'yes'
 }

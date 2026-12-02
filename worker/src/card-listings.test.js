@@ -1,0 +1,293 @@
+import { env, SELF } from 'cloudflare:test'
+import { beforeAll, describe, expect, test } from 'vitest'
+import {
+  parseListingCsv,
+  upsertListings,
+  recordImport,
+  updateImport,
+  defaultAskPricePence,
+  LISTINGS_MAX_ROWS
+} from './card-listings.js'
+import { handleInboundCardsEmail, inboundCardsAddress } from './inbound-cards-email.js'
+
+const SAMPLE_CSV = [
+  'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Signed,Condition,Language,Proxy,Purchase price currency,Added',
+  'Waste Not,WOT,Wilds of Eldraine: Enchanting Tales,38,normal,rare,1,85839,f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b,4.98,false,false,false,near_mint,en,false,EUR,2026-11-22T12:55:09.503Z',
+  '"Cloud, Midgar Mercenary",FIN,Final Fantasy,10,normal,mythic,1,105580,2cf7e8a3-fad7-413d-b17c-7519a9cf5fb5,22.44,false,false,false,near_mint,en,false,EUR,2026-11-22T12:55:09.504Z',
+  '"Daredevil, Man Without Fear",MSH,Marvel Super Heroes,398,foil,rare,1,113330,21610bae-7e18-42fe-8cdc-dacbf7f9c07f,22.83,false,false,false,near_mint,en,false,EUR,2026-11-22T12:55:09.507Z'
+].join('\r\n')
+
+async function setup() {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS card_listings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      manabox_id TEXT,
+      scryfall_id TEXT,
+      name TEXT NOT NULL,
+      set_code TEXT,
+      set_name TEXT,
+      collector_number TEXT,
+      foil INTEGER NOT NULL DEFAULT 0,
+      rarity TEXT,
+      condition TEXT NOT NULL DEFAULT 'NM',
+      language TEXT NOT NULL DEFAULT 'EN',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      notes TEXT,
+      purchase_price_major REAL,
+      purchase_currency TEXT,
+      ask_price_pence INTEGER,
+      ask_price_locked INTEGER NOT NULL DEFAULT 0,
+      image_url TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      source TEXT NOT NULL DEFAULT 'email_import',
+      import_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS card_listing_imports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender TEXT, recipient TEXT, subject TEXT, channel TEXT NOT NULL DEFAULT 'email',
+      file_names TEXT, rows_seen INTEGER NOT NULL DEFAULT 0, rows_upserted INTEGER NOT NULL DEFAULT 0,
+      rows_skipped INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'ok', errors TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS mtg_printings (
+      scryfall_id TEXT PRIMARY KEY, oracle_id TEXT, name TEXT, name_key TEXT,
+      printed_name TEXT, lang TEXT, set_code TEXT, set_name TEXT, collector_number TEXT,
+      released_at TEXT, image_url TEXT
+    )
+  `).run()
+  await env.DB.prepare(`
+    INSERT OR REPLACE INTO mtg_printings (scryfall_id, oracle_id, name, name_key, set_code, image_url)
+    VALUES ('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b', 'o1', 'Waste Not', 'waste not', 'WOT', 'https://cards.example/waste-not.png')
+  `).run()
+}
+
+function testEnv(overrides = {}) {
+  return Object.assign(Object.create(null), env, {
+    CARDS_INBOUND_ADDRESS: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com',
+    CARDS_INBOUND_ALLOWED_SENDERS: 'jen@dicebastion.com',
+    ...overrides
+  })
+}
+
+function buildRawMime({ csv, filename = 'dice bastion.csv' } = {}) {
+  const boundary = '----testboundary123'
+  const b64 = Buffer.from(csv, 'utf8').toString('base64')
+  return [
+    `From: Jen <jen@dicebastion.com>`,
+    `To: wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com`,
+    `Subject: cards for sale`,
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    ``,
+    `--${boundary}`,
+    `Content-Type: text/plain; charset=utf-8`,
+    ``,
+    `see attached`,
+    `--${boundary}`,
+    `Content-Type: text/csv; name="${filename}"`,
+    `Content-Disposition: attachment; filename="${filename}"`,
+    `Content-Transfer-Encoding: base64`,
+    ``,
+    b64,
+    `--${boundary}--`,
+    ``
+  ].join('\r\n')
+}
+
+function fakeMessage({ to, from, raw, subject = 'cards for sale' }) {
+  const state = { rejected: null }
+  const message = {
+    to,
+    from,
+    headers: new Headers({ subject }),
+    raw: new Response(new TextEncoder().encode(raw)).body,
+    setReject: (reason) => { state.rejected = reason }
+  }
+  return { message, state }
+}
+
+beforeAll(setup)
+
+describe('parseListingCsv', () => {
+  test('parses a ManaBox export', () => {
+    const result = parseListingCsv(SAMPLE_CSV)
+    expect(result.ok).toBe(true)
+    expect(result.lines).toHaveLength(3)
+    const wasteNot = result.lines[0]
+    expect(wasteNot.name).toBe('Waste Not')
+    expect(wasteNot.set_code).toBe('WOT')
+    expect(wasteNot.scryfall_id).toBe('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b')
+    expect(wasteNot.manabox_id).toBe('85839')
+    expect(wasteNot.dedupe_key).toBe('mb:85839')
+    expect(wasteNot.condition).toBe('NM')
+    expect(wasteNot.language).toBe('EN')
+    expect(wasteNot.purchase_major).toBe(4.98)
+    expect(wasteNot.purchase_currency).toBe('EUR')
+    const daredevil = result.lines[2]
+    expect(daredevil.foil).toBe(1)
+    expect(daredevil.name).toBe('Daredevil, Man Without Fear')
+  })
+
+  test('rejects non-CSV input', () => {
+    expect(parseListingCsv('hello world').ok).toBe(false)
+    expect(parseListingCsv('').ok).toBe(false)
+    expect(parseListingCsv('a,b\n1,2').error).toBe('bad_csv')
+  })
+
+  test('caps rows at the limit', () => {
+    const header = 'Name,Quantity\n'
+    const rows = Array.from({ length: LISTINGS_MAX_ROWS + 10 }, (_, i) => `Card ${i},1`).join('\n')
+    const result = parseListingCsv(header + rows)
+    expect(result.ok).toBe(true)
+    expect(result.lines.length).toBe(LISTINGS_MAX_ROWS)
+    expect(result.errors).toContain('too_many_rows')
+  })
+})
+
+describe('defaultAskPricePence', () => {
+  test('converts EUR purchase price to GBP pence with default rate', () => {
+    const pence = defaultAskPricePence({ purchase_major: 4.98, purchase_currency: 'EUR' }, {})
+    expect(pence).toBe(Math.round(4.98 * 0.85 * 100))
+  })
+  test('GBP passes through and markup applies', () => {
+    expect(defaultAskPricePence({ purchase_major: 10, purchase_currency: 'GBP' }, {})).toBe(1000)
+    expect(defaultAskPricePence({ purchase_major: 10, purchase_currency: 'GBP' }, { CARD_LISTINGS_MARKUP_PERCENT: 50 })).toBe(1500)
+  })
+  test('unknown currency yields null (price on request)', () => {
+    expect(defaultAskPricePence({ purchase_major: 10, purchase_currency: 'JPY' }, {})).toBeNull()
+    expect(defaultAskPricePence({ purchase_major: null, purchase_currency: 'EUR' }, {})).toBeNull()
+  })
+})
+
+describe('upsertListings', () => {
+  test('inserts rows with image lookup and re-import updates without clobbering locked price', async () => {
+    const parsed = parseListingCsv(SAMPLE_CSV)
+    const first = await upsertListings(env, parsed.lines, { source: 'email_import', importId: 1 })
+    expect(first.upserted).toBe(3)
+    expect(first.skipped).toBe(0)
+
+    const row = await env.DB.prepare('SELECT * FROM card_listings WHERE dedupe_key = ?').bind('mb:85839').first()
+    expect(row.name).toBe('Waste Not')
+    expect(row.image_url).toBe('https://cards.example/waste-not.png')
+    expect(row.ask_price_pence).toBe(Math.round(4.98 * 0.85 * 100))
+    expect(row.is_active).toBe(1)
+
+    // lock the price manually, then re-import with a new quantity
+    await env.DB.prepare('UPDATE card_listings SET ask_price_pence = 9999, ask_price_locked = 1 WHERE dedupe_key = ?').bind('mb:85839').run()
+    const updatedCsv = SAMPLE_CSV.replace('Waste Not,WOT,Wilds of Eldraine: Enchanting Tales,38,normal,rare,1,', 'Waste Not,WOT,Wilds of Eldraine: Enchanting Tales,38,normal,rare,5,')
+    const second = await upsertListings(env, parseListingCsv(updatedCsv).lines, { source: 'email_import', importId: 2 })
+    expect(second.upserted).toBe(3)
+    const after = await env.DB.prepare('SELECT * FROM card_listings WHERE dedupe_key = ?').bind('mb:85839').first()
+    expect(after.quantity).toBe(5)
+    expect(after.ask_price_pence).toBe(9999)
+    expect(after.import_id).toBe(2)
+  })
+})
+
+describe('handleInboundCardsEmail', () => {
+  test('rejects mail to an unknown recipient', async () => {
+    const { message, state } = fakeMessage({
+      to: 'someone-else@in.dicebastion.com',
+      from: 'jen@dicebastion.com',
+      raw: buildRawMime({ csv: SAMPLE_CSV })
+    })
+    await handleInboundCardsEmail(message, testEnv(), {})
+    expect(state.rejected).toBeTruthy()
+  })
+
+  test('rejects senders not on the allowlist', async () => {
+    const { message, state } = fakeMessage({
+      to: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com',
+      from: 'attacker@example.com',
+      raw: buildRawMime({ csv: SAMPLE_CSV })
+    })
+    await handleInboundCardsEmail(message, testEnv(), {})
+    expect(state.rejected).toBe('Sender not allowed')
+  })
+
+  test('rejects when no inbox address is configured', async () => {
+    const { message, state } = fakeMessage({
+      to: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com',
+      from: 'jen@dicebastion.com',
+      raw: buildRawMime({ csv: SAMPLE_CSV })
+    })
+    await handleInboundCardsEmail(message, testEnv({ CARDS_INBOUND_ADDRESS: '' }), {})
+    expect(state.rejected).toBeTruthy()
+  })
+
+  test('imports CSV attachments and writes an audit row', async () => {
+    const { message, state } = fakeMessage({
+      to: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com',
+      from: 'jen@dicebastion.com',
+      raw: buildRawMime({ csv: 'Name,Set code,Quantity,ManaBox ID,Scryfall ID,Purchase price,Condition,Language,Purchase price currency\nSmaug the Magnificent,HOB,1,112925,6a5d8fad-2ffd-4645-8c49-907999b6cecf,21.13,NM,EN,EUR' })
+    })
+    await handleInboundCardsEmail(message, testEnv(), {})
+    expect(state.rejected).toBeNull()
+    const smaug = await env.DB.prepare(`SELECT * FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()
+    expect(smaug).toBeTruthy()
+    expect(smaug.source).toBe('email_import')
+    expect(smaug.ask_price_pence).toBe(Math.round(21.13 * 0.85 * 100))
+    const audit = await env.DB.prepare(`SELECT * FROM card_listing_imports WHERE sender = 'jen@dicebastion.com' ORDER BY id DESC LIMIT 1`).first()
+    expect(audit.channel).toBe('email')
+    expect(audit.status).toBe('ok')
+    expect(audit.rows_upserted).toBe(1)
+    expect(audit.file_names).toContain('dice bastion.csv')
+  })
+
+  test('replies with an error when there is no CSV attachment', async () => {
+    const { message, state } = fakeMessage({
+      to: 'wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com',
+      from: 'jen@dicebastion.com',
+      raw: buildRawMime({ csv: '' }).replace(/--.*--\r\n$/s, '')
+    })
+    await handleInboundCardsEmail(message, testEnv(), {})
+    expect(state.rejected).toBeNull()
+    const audit = await env.DB.prepare(`SELECT * FROM card_listing_imports WHERE sender = 'jen@dicebastion.com' ORDER BY id DESC LIMIT 1`).first()
+    expect(audit.status).toBe('error')
+    expect(audit.errors).toContain('no_csv')
+  })
+})
+
+describe('card listing routes', () => {
+  test('GET /cards/for-sale is public and filterable', async () => {
+    await upsertListings(env, parseListingCsv(SAMPLE_CSV).lines, { source: 'email_import' })
+    const res = await SELF.fetch('http://localhost/cards/for-sale?q=waste')
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.listings.length).toBe(1)
+    expect(body.listings[0].name).toBe('Waste Not')
+    expect(body.listings[0].ask_price_pence).toBe(Math.round(4.98 * 0.85 * 100))
+    expect(body.listings[0].currency).toBe('GBP')
+    expect(body.listings[0].image_url).toBe('https://cards.example/waste-not.png')
+    expect(res.headers.get('cache-control')).toContain('public')
+  })
+
+  test('admin endpoints reject without credentials', async () => {
+    const res = await SELF.fetch('http://localhost/admin/cards/listings')
+    expect(res.status).toBe(401)
+  })
+})
+
+describe('recordImport/updateImport', () => {
+  test('writes and updates an audit row', async () => {
+    const id = await recordImport(env, { sender: 'a@b.c', channel: 'email', status: 'processing' })
+    expect(id).toBeTruthy()
+    await updateImport(env, id, { rows_seen: 2, rows_upserted: 2, status: 'ok' })
+    const row = await env.DB.prepare('SELECT * FROM card_listing_imports WHERE id = ?').bind(id).first()
+    expect(row.rows_upserted).toBe(2)
+    expect(row.status).toBe('ok')
+  })
+})
+
+describe('inboundCardsAddress', () => {
+  test('normalizes to lowercase trimmed', () => {
+    expect(inboundCardsAddress({ CARDS_INBOUND_ADDRESS: '  Foo@Bar.COM ' })).toBe('foo@bar.com')
+  })
+})

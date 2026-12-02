@@ -602,3 +602,58 @@ CREATE TABLE buyback_case_items (
   FOREIGN KEY (case_id) REFERENCES buyback_cases(id)
 );
 ```
+
+### Cards for sale (smart mailbox imports)
+
+Migration: `worker/migrations/0027_card_listings.sql`.
+
+Listings imported from ManaBox CSV exports, either emailed to the smart mailbox
+(`CARDS_INBOUND_ADDRESS`, handled by the Worker's `email()` handler) or uploaded
+via `POST /api/admin/cards/import`. Public catalogue: `GET /api/cards/for-sale`
+(rendered on `shop.dicebastion.com/cards/`). Imports upsert by `dedupe_key`
+(ManaBox ID, else Scryfall ID + foil + condition + language); a manually edited
+price (`ask_price_locked = 1`) survives re-imports.
+
+```sql
+CREATE TABLE card_listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  manabox_id TEXT,
+  scryfall_id TEXT,
+  name TEXT NOT NULL,
+  set_code TEXT,
+  set_name TEXT,
+  collector_number TEXT,
+  foil INTEGER NOT NULL DEFAULT 0,
+  rarity TEXT,
+  condition TEXT NOT NULL DEFAULT 'NM',
+  language TEXT NOT NULL DEFAULT 'EN',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  notes TEXT,
+  purchase_price_major REAL,
+  purchase_currency TEXT,
+  ask_price_pence INTEGER,              -- GBP pence; NULL = price on request
+  ask_price_locked INTEGER NOT NULL DEFAULT 0,
+  image_url TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'email_import',
+  import_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE card_listing_imports (      -- audit trail per smart-mailbox/admin import
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sender TEXT,
+  recipient TEXT,
+  subject TEXT,
+  channel TEXT NOT NULL DEFAULT 'email',   -- 'email' | 'admin'
+  file_names TEXT,
+  rows_seen INTEGER NOT NULL DEFAULT 0,
+  rows_upserted INTEGER NOT NULL DEFAULT 0,
+  rows_skipped INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ok',       -- 'ok' | 'partial' | 'error' | 'processing'
+  errors TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```
