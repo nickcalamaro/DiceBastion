@@ -7,9 +7,14 @@
  * (staff deactivate via the admin API).
  *
  * Prices: ask_price_pence is integer pence GBP. On import it defaults to the
- * purchase price converted to GBP (CARD_LISTINGS_GBP_PER_EUR for EUR files,
- * plus CARD_LISTINGS_MARKUP_PERCENT). Once staff edit a price manually the row
- * is ask_price_locked and later imports keep the manual price.
+ * purchase price converted to GBP (the EUR→GBP rate set on the admin Cards
+ * tab, default 0.85, for EUR files, plus CARD_LISTINGS_MARKUP_PERCENT). Once
+ * staff edit a price manually the row is ask_price_locked and later imports
+ * keep the manual price.
+ *
+ * Accounts: cards carry no cost of goods sold. Trade-ins are debited as card
+ * buyback credit (store_credit_ledger 'buyback_credit' → the accounts' card
+ * buyback credit line); card sales (cart or POS) are revenue with zero COGS.
  */
 
 import {
@@ -24,7 +29,6 @@ import {
   DEFAULT_POUNDS_PER_EURO
 } from './buyback-admin.js'
 import { BUYBACK_CONDITIONS } from './buyback-cards.js'
-import { ensureLedgerSchema, consumeFifo } from './shop-ledger.js'
 import { scryfallImageUrlAtSize } from './mtgjson-import.js'
 
 export const LISTINGS_MAX_ROWS = 400
@@ -84,7 +88,9 @@ export function parseListingCsv(csvText) {
 
     const rawPrice = csvCell(row, map, 'purchase price')
     const purchaseMajor = rawPrice ? parseMajorPrice(rawPrice) : null
-    const purchaseCurrency = (csvCell(row, map, 'purchase price currency') || 'GBP').toUpperCase().slice(0, 8)
+    // ManaBox exports from our supplier are priced in EUR; treat a blank
+    // currency cell as EUR rather than GBP so the FX rate applies.
+    const purchaseCurrency = (csvCell(row, map, 'purchase price currency') || 'EUR').toUpperCase().slice(0, 8)
 
     lines.push({
       dedupe_key: dedupeKey,
@@ -113,12 +119,12 @@ export function parseListingCsv(csvText) {
  * Default ask price in pence GBP for an imported line, or null (price on
  * request) when the file currency has no configured rate.
  */
-export function defaultAskPricePence(line, env) {
+export function defaultAskPricePence(line, env, gbpPerEur) {
   if (line.purchase_major == null || line.purchase_major <= 0) return null
-  const currency = String(line.purchase_currency || 'GBP').toUpperCase()
+  const currency = String(line.purchase_currency || 'EUR').toUpperCase()
   let fx
   if (currency === 'GBP') fx = 1
-  else if (currency === 'EUR') fx = Number(env?.CARD_LISTINGS_GBP_PER_EUR) || DEFAULT_POUNDS_PER_EURO
+  else if (currency === 'EUR') fx = Number(gbpPerEur) || Number(env?.CARD_LISTINGS_GBP_PER_EUR) || DEFAULT_POUNDS_PER_EURO
   else return null
   let markup = Number(env?.CARD_LISTINGS_MARKUP_PERCENT)
   if (!Number.isFinite(markup) || markup < 0) markup = 0
@@ -135,6 +141,45 @@ export function defaultAskPricePence(line, env) {
 // cart, checkout, payment, POS sale, stock and accounts flows all work off
 // products, so syncing the listing into a product row is what makes cards
 // sellable like any other product.
+
+/**
+ * Admin-tunable card settings (stored in D1 so they survive deploys and work on
+ * the production database without running migrations).
+ */
+export async function ensureCardSettingsSchema(db) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS card_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+}
+
+/** EUR→GBP rate used as the baseline ask-price multiplier. Default 0.85. */
+export async function getGbpPerEur(db, env) {
+  try {
+    await ensureCardSettingsSchema(db)
+    const row = await db.prepare("SELECT value FROM card_settings WHERE key = 'gbp_per_eur'").first()
+    const v = Number(row?.value)
+    if (Number.isFinite(v) && v > 0 && v <= 100) return v
+  } catch (_) { /* settings table unavailable */ }
+  const envV = Number(env?.CARD_LISTINGS_GBP_PER_EUR)
+  if (Number.isFinite(envV) && envV > 0 && envV <= 100) return envV
+  return DEFAULT_POUNDS_PER_EURO
+}
+
+export async function setGbpPerEur(db, value) {
+  const v = Number(value)
+  if (!Number.isFinite(v) || v <= 0 || v > 100) return { ok: false, error: 'invalid_rate' }
+  await ensureCardSettingsSchema(db)
+  await db.prepare(`
+    INSERT INTO card_settings (key, value, updated_at)
+    VALUES ('gbp_per_eur', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).bind(String(v)).run()
+  return { ok: true, gbp_per_eur: v }
+}
 
 export async function ensureCardProductSchema(db) {
   await db.prepare(`
@@ -172,6 +217,12 @@ export async function ensureCardProductSchema(db) {
   try {
     await db.prepare('CREATE INDEX IF NOT EXISTS idx_products_card_listing_id ON products (card_listing_id)').run()
   } catch (_) { /* ignore */ }
+  // Cards carry no COGS (trade-ins are debited as buyback credit instead), so
+  // card products are never cost-tracked and hold no stock cost batches.
+  try {
+    await db.prepare('UPDATE products SET cost_tracked = 0 WHERE is_card = 1').run()
+    await db.prepare('DELETE FROM stock_lots WHERE product_id IN (SELECT id FROM products WHERE is_card = 1)').run()
+  } catch (_) { /* ledger schema not present yet */ }
 }
 
 export function isCardProductRow(row) {
@@ -222,56 +273,13 @@ export function cardProductFields(listing) {
   }
 }
 
-/** Cost basis in pence GBP for a listing's purchase price (0 when unknown). */
-export function cardCostPence(listing, env) {
-  const major = Number(listing?.purchase_price_major)
-  if (!Number.isFinite(major) || major <= 0) return 0
-  const currency = String(listing?.purchase_currency || 'GBP').toUpperCase()
-  let fx = null
-  if (currency === 'GBP') fx = 1
-  else if (currency === 'EUR') fx = Number(env?.CARD_LISTINGS_GBP_PER_EUR) || DEFAULT_POUNDS_PER_EURO
-  if (fx == null) return 0
-  return Math.max(0, Math.round(major * fx * 100))
-}
-
-const cardLotNotes = (listingId) => `card_listing:${listingId}`
-
-/**
- * Keep one FIFO cost batch per card listing in step with the listing quantity.
- * Card products are cost_tracked, so every sale records a stock_movements row
- * and the shop accounts recognise the revenue with cost of goods sold.
- */
-async function syncCardStockLot(env, listing, productId) {
-  await ensureLedgerSchema(env.DB)
-  const db = env.DB
-  const qty = Math.max(0, Math.min(250, Math.trunc(Number(listing.quantity) || 0)))
-  const cost = cardCostPence(listing, env)
-  const lot = await db.prepare(
-    'SELECT id, quantity_received, quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
-  ).bind(productId, cardLotNotes(listing.id)).first()
-  if (!lot) {
-    if (qty <= 0) return
-    await db.prepare(`
-      INSERT INTO stock_lots (product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence, notes, created_at)
-      VALUES (?, date('now'), 'Card import', ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-    `).bind(productId, qty, qty, cost, cardLotNotes(listing.id)).run()
-    return
-  }
-  // Keep the already-sold delta: re-importing a higher quantity tops the batch
-  // up instead of re-costing units that were already sold.
-  const sold = Math.max(0, Number(lot.quantity_received) - Number(lot.quantity_remaining))
-  const newRemaining = Math.max(0, qty - sold)
-  await db.prepare(`
-    UPDATE stock_lots
-    SET quantity_received = ?, quantity_remaining = ?,
-        unit_cost_pence = CASE WHEN ? > 0 THEN ? ELSE unit_cost_pence END
-    WHERE id = ?
-  `).bind(qty, newRemaining, cost, cost, lot.id).run()
-}
-
 /**
  * Create or update the products row linked to a card_listings row.
  * Returns the product id, or null when the sync failed.
+ *
+ * Card products are never cost_tracked: cards carry no COGS in the accounts
+ * (the trade-in that brought them in is debited as card buyback credit), so
+ * no stock_lots batches are kept for them — stock_quantity alone tracks units.
  */
 export async function syncListingToProduct(env, listing) {
   if (!listing?.id) return null
@@ -289,7 +297,7 @@ export async function syncListingToProduct(env, listing) {
       UPDATE products SET
         name = ?, price = ?, currency = ?, stock_quantity = ?, image_url = ?,
         category = ?, summary = ?, description = ?, is_active = ?,
-        is_card = 1, card_listing_id = ?, cost_tracked = 1,
+        is_card = 1, card_listing_id = ?, cost_tracked = 0,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id = ?
     `).bind(
@@ -310,7 +318,7 @@ export async function syncListingToProduct(env, listing) {
         name, slug, description, price, currency, stock_quantity, image_url, category,
         summary, is_active, is_card, card_listing_id, catalog_status, cost_tracked,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'listed', 1,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'listed', 0,
         strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     `).bind(
       fields.name, slug, fields.description, fields.price, fields.currency,
@@ -319,7 +327,6 @@ export async function syncListingToProduct(env, listing) {
     ).run()
     productId = res.meta?.last_row_id || null
   }
-  if (productId) await syncCardStockLot(env, listing, productId)
   // Upgrade the listing's own stored image to the shop size too (legacy
   // /cards/for-sale endpoint and the admin table read this column).
   const upgradedImage = scryfallImageUrlAtSize(listing.image_url, SHOP_IMAGE_SIZE)
@@ -372,29 +379,6 @@ export async function syncProductToListing(db, productId, fields = {}) {
 export async function archiveCardProduct(env, listingId) {
   const db = env.DB
   await ensureCardProductSchema(db)
-  const product = await db.prepare('SELECT id FROM products WHERE card_listing_id = ?').bind(listingId).first()
-  if (product) {
-    // Write off any remaining card stock so it leaves the balance sheet.
-    try {
-      await ensureLedgerSchema(db)
-      const lotRow = await db.prepare(
-        'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_lots WHERE product_id = ? AND notes = ?'
-      ).bind(product.id, cardLotNotes(listingId)).first()
-      const remaining = Number(lotRow?.q || 0)
-      if (remaining > 0) {
-        await consumeFifo(db, {
-          productId: product.id,
-          quantity: remaining,
-          movementType: 'write_off',
-          reason: 'card_listing_removed',
-          tag: 'other',
-          occurredAt: new Date().toISOString()
-        })
-      }
-    } catch (e) {
-      console.error('[cards] write-off of removed listing stock failed:', e)
-    }
-  }
   await db.prepare(`
     UPDATE products SET is_active = 0, catalog_status = 'archived',
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -421,16 +405,23 @@ async function imageForScryfallId(env, scryfallId) {
 }
 
 /**
- * Insert or update listing rows. Returns per-import counts and errors.
+ * Insert or update listing rows. Returns per-import counts and errors,
+ * split into rows_added (new dedupe_key) and rows_updated (existing row).
  */
 export async function upsertListings(env, lines, { source = 'admin_import', importId = null } = {}) {
   let upserted = 0
   let skipped = 0
+  let added = 0
+  let updated = 0
   const errors = []
+  const gbpPerEur = await getGbpPerEur(env.DB, env)
   for (const line of lines) {
     try {
       const imageUrl = await imageForScryfallId(env, line.scryfall_id)
-      const ask = defaultAskPricePence(line, env)
+      const ask = defaultAskPricePence(line, env, gbpPerEur)
+      const existed = await env.DB.prepare(
+        'SELECT 1 FROM card_listings WHERE dedupe_key = ?'
+      ).bind(line.dedupe_key).first()
       await env.DB.prepare(`
         INSERT INTO card_listings (
           dedupe_key, manabox_id, scryfall_id, name, set_code, set_name, collector_number,
@@ -467,6 +458,8 @@ export async function upsertListings(env, lines, { source = 'admin_import', impo
         ask, imageUrl, source, importId
       ).run()
       upserted++
+      if (existed) updated++
+      else added++
       // Product-row sync is best-effort here: a ledger hiccup must not fail the
       // listing import itself (POST /admin/cards/sync-products can re-sync later).
       try {
@@ -482,15 +475,29 @@ export async function upsertListings(env, lines, { source = 'admin_import', impo
       errors.push(`${line.name}: ${String(e?.message || e).slice(0, 120)}`)
     }
   }
-  return { upserted, skipped, errors }
+  return { upserted, skipped, added, updated, errors }
+}
+
+/** card_listing_imports with the added/updated breakdown (guarded ALTERs so
+ *  this also works on the production D1, where migrations cannot be re-run). */
+async function ensureImportColumns(db) {
+  for (const sql of [
+    'ALTER TABLE card_listing_imports ADD COLUMN rows_added INTEGER DEFAULT 0',
+    'ALTER TABLE card_listing_imports ADD COLUMN rows_updated INTEGER DEFAULT 0'
+  ]) {
+    try {
+      await db.prepare(sql).run()
+    } catch (_) { /* column already exists */ }
+  }
 }
 
 export async function recordImport(env, fields) {
+  await ensureImportColumns(env.DB)
   const res = await env.DB.prepare(`
     INSERT INTO card_listing_imports (
       sender, recipient, subject, channel, file_names,
-      rows_seen, rows_upserted, rows_skipped, status, errors
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      rows_seen, rows_upserted, rows_skipped, rows_added, rows_updated, status, errors
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     fields.sender || null,
     fields.recipient || null,
@@ -500,6 +507,8 @@ export async function recordImport(env, fields) {
     fields.rows_seen || 0,
     fields.rows_upserted || 0,
     fields.rows_skipped || 0,
+    fields.rows_added || 0,
+    fields.rows_updated || 0,
     fields.status || 'ok',
     fields.errors ? JSON.stringify(fields.errors).slice(0, 4000) : null
   ).run()
@@ -508,14 +517,18 @@ export async function recordImport(env, fields) {
 
 export async function updateImport(env, importId, fields) {
   if (!importId) return
+  await ensureImportColumns(env.DB)
   await env.DB.prepare(`
     UPDATE card_listing_imports
-    SET rows_seen = ?, rows_upserted = ?, rows_skipped = ?, status = ?, errors = ?
+    SET rows_seen = ?, rows_upserted = ?, rows_skipped = ?, rows_added = ?, rows_updated = ?,
+        status = ?, errors = ?
     WHERE id = ?
   `).bind(
     fields.rows_seen || 0,
     fields.rows_upserted || 0,
     fields.rows_skipped || 0,
+    fields.rows_added || 0,
+    fields.rows_updated || 0,
     fields.status || 'ok',
     fields.errors ? JSON.stringify(fields.errors).slice(0, 4000) : null,
     importId
@@ -699,6 +712,8 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
         rows_seen: parsed.lines.length,
         rows_upserted: result.upserted,
         rows_skipped: result.skipped,
+        rows_added: result.added,
+        rows_updated: result.updated,
         status: errors.length ? 'partial' : 'ok',
         errors
       })
@@ -708,10 +723,37 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
         rows_seen: parsed.lines.length,
         rows_upserted: result.upserted,
         rows_skipped: result.skipped,
+        rows_added: result.added,
+        rows_updated: result.updated,
         errors
       })
     } catch (e) {
       console.error('[admin/cards/import]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  // Admin: card settings (EUR→GBP baseline rate used when pricing imports)
+  app.get('/admin/cards/settings', requireAdmin, async (c) => {
+    try {
+      const gbp_per_eur = await getGbpPerEur(c.env.DB, c.env)
+      return c.json({ gbp_per_eur })
+    } catch (e) {
+      console.error('[admin/cards/settings GET]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  app.put('/admin/cards/settings', requireAdmin, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}))
+      const res = await setGbpPerEur(c.env.DB, body.gbp_per_eur)
+      if (!res.ok) {
+        return c.json({ error: 'invalid_rate', message: 'Enter a rate between 0.01 and 100.' }, 400)
+      }
+      return c.json({ ok: true, gbp_per_eur: res.gbp_per_eur })
+    } catch (e) {
+      console.error('[admin/cards/settings PUT]', e)
       return c.json({ error: 'internal_error' }, 500)
     }
   })

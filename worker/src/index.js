@@ -95,7 +95,11 @@ import {
   registerCardListingRoutes,
   ensureCardProductSchema,
   isCardProductRow,
-  syncProductToListing
+  syncProductToListing,
+  parseListingCsv,
+  upsertListings,
+  recordImport,
+  updateImport
 } from './card-listings.js'
 import { scryfallImageUrlAtSize } from './mtgjson-import.js'
 
@@ -11249,7 +11253,7 @@ app.get('/admin/orders', requireAdmin, async (c) => {
 })
 
 /** Payment methods accepted when a pay later order is marked delivered (how the customer finally paid). */
-const DELIVERY_PAYMENT_METHODS = ['cash', 'bank_transfer', 'sumup', 'store_credit']
+const DELIVERY_PAYMENT_METHODS = ['cash', 'bank_transfer', 'sumup', 'store_credit', 'cardmarket']
 
 /** Mark a shop order as delivered (or undelivered). A pay later order can only be marked delivered with a payment method. */
 app.post('/admin/orders/:id/delivery-status', requireAdmin, async (c) => {
@@ -11287,8 +11291,21 @@ app.post('/admin/orders/:id/delivery-status', requireAdmin, async (c) => {
       if (!DELIVERY_PAYMENT_METHODS.includes(method)) {
         return c.json({
           error: 'invalid_payment_method',
-          message: 'Choose cash, bank transfer, SumUp, or store credit.'
+          message: 'Choose cash, bank transfer, SumUp, store credit, or cardmarket sale.'
         }, 400)
+      }
+      if (method === 'cardmarket') {
+        const nonCard = await c.env.DB.prepare(`
+          SELECT COUNT(*) AS n FROM order_items oi
+          JOIN products p ON p.id = oi.product_id
+          WHERE oi.order_id = ? AND IFNULL(p.is_card, 0) = 0
+        `).bind(id).first()
+        if (Number(nonCard?.n || 0) > 0) {
+          return c.json({
+            error: 'cardmarket_cards_only',
+            message: 'A cardmarket sale can only contain trading cards.'
+          }, 400)
+        }
       }
       deliveryPaymentMethod = method
     }
@@ -11393,8 +11410,9 @@ app.post('/admin/shop/pos-sale', requireAdmin, async (c) => {
     const body = await c.req.json()
     const paymentMethod = String(body.payment_method || '').toLowerCase().trim()
     const payLater = paymentMethod === 'pay_later'
-    if (paymentMethod !== 'cash' && paymentMethod !== 'bank_transfer' && !payLater) {
-      return c.json({ error: 'invalid_payment_method', message: 'Choose cash, bank transfer, or pay later.' }, 400)
+    const cardmarket = paymentMethod === 'cardmarket'
+    if (paymentMethod !== 'cash' && paymentMethod !== 'bank_transfer' && !payLater && !cardmarket) {
+      return c.json({ error: 'invalid_payment_method', message: 'Choose cash, bank transfer, pay later, or cardmarket sale.' }, 400)
     }
     const rawItems = Array.isArray(body.items) ? body.items : []
     if (!rawItems.length) {
@@ -11436,10 +11454,16 @@ app.post('/admin/shop/pos-sale', requireAdmin, async (c) => {
 
     const ids = [...new Set(lineSpecs.map(l => l.productId))]
     const { results: products } = await c.env.DB.prepare(
-      `SELECT id, name, price, currency, stock_quantity, is_active, catalog_status
+      `SELECT id, name, price, currency, stock_quantity, is_active, catalog_status, IFNULL(is_card, 0) AS is_card
        FROM products WHERE id IN (${ids.map(() => '?').join(',')})`
     ).bind(...ids).all()
     const productMap = new Map((products || []).map(p => [p.id, p]))
+    if (cardmarket && (products || []).some(p => !Number(p.is_card))) {
+      return c.json({
+        error: 'cardmarket_cards_only',
+        message: 'A cardmarket sale can only contain trading cards — remove non-card products from the cart.'
+      }, 400)
+    }
 
     const orderItemsPayload = []
     let catalogueSubtotal = 0
@@ -11545,7 +11569,7 @@ app.post('/admin/shop/pos-sale', requireAdmin, async (c) => {
         total: chargedSubtotal / 100,
         discountPence,
         promoCodeApplied: '',
-        deliveryMethod: `POS (${paymentMethod === 'bank_transfer' ? 'bank transfer' : paymentMethod === 'pay_later' ? 'pay later' : 'cash'})`,
+        deliveryMethod: `POS (${paymentMethod === 'bank_transfer' ? 'bank transfer' : paymentMethod === 'pay_later' ? 'pay later' : paymentMethod === 'cardmarket' ? 'cardmarket sale' : 'cash'})`,
         orderNotes: notes || '',
         shippingPlain: '',
         items: orderItemsPayload
@@ -15782,17 +15806,80 @@ app.post('/admin/buyback/cases/:id/reject', requireAdmin, async c => {
 
 app.post('/admin/buyback/cases/:id/credit', requireAdmin, async c => {
   try {
-    const body = await c.req.json().catch(() => ({}))
+    // Accepts JSON { amount, csv?, filename? } or multipart/form-data with an
+    // `amount` field and an optional `csv` file — the ManaBox export of the
+    // cards actually received, imported into card_listings (and synced onto
+    // the shop) when the trade-in is finalised.
+    const contentType = c.req.header('content-type') || ''
+    let amountRaw
+    let csvText = null
+    let csvName = 'trade-in.csv'
+    if (contentType.includes('multipart/form-data')) {
+      const fd = await c.req.formData().catch(() => null)
+      if (!fd) return c.json({ error: 'bad_multipart' }, 400)
+      amountRaw = fd.get('amount')
+      const f = fd.get('csv')
+      if (f && typeof f === 'object' && typeof f.text === 'function') {
+        csvText = await f.text()
+        csvName = String(f.name || csvName).slice(0, 200)
+      } else if (typeof f === 'string' && f.trim()) {
+        csvText = f
+      }
+    } else {
+      const body = await c.req.json().catch(() => ({}))
+      amountRaw = body.amount
+      if (body.csv && String(body.csv).trim()) {
+        csvText = String(body.csv)
+        csvName = String(body.filename || csvName).slice(0, 200)
+      }
+    }
     const admin = c.get('adminUser')
+    const caseId = c.req.param('id')
     const issued = await issueBuybackCredit(c.env.DB, {
-      caseId: c.req.param('id'),
-      amountPence: parseBuybackPounds(body.amount),
+      caseId,
+      amountPence: parseBuybackPounds(amountRaw),
       createdBy: admin?.email || 'admin',
       nowIso: toIso(new Date())
     })
     if (!issued.ok) {
       const err = buybackAdminError(issued)
       return c.json(err.body, err.status)
+    }
+    // Finalised with a card list: import the received cards as listings.
+    let importResult = null
+    if (!issued.already && csvText && csvText.trim()) {
+      const parsed = parseListingCsv(csvText)
+      if (!parsed.ok) {
+        importResult = { error: parsed.error }
+      } else {
+        const importId = await recordImport(c.env, {
+          sender: admin?.email || 'admin',
+          recipient: `buyback_case:${caseId}`,
+          subject: `Trade-in case #${caseId} — ${csvName}`,
+          channel: 'tradein',
+          file_names: [csvName],
+          status: 'processing'
+        })
+        const result = await upsertListings(c.env, parsed.lines, { source: 'tradein', importId })
+        const errors = [...(parsed.errors || []), ...(result.errors || [])]
+        await updateImport(c.env, importId, {
+          rows_seen: parsed.lines.length,
+          rows_upserted: result.upserted,
+          rows_skipped: result.skipped,
+          rows_added: result.added,
+          rows_updated: result.updated,
+          status: errors.length ? 'partial' : 'ok',
+          errors
+        })
+        importResult = {
+          import_id: importId,
+          rows_seen: parsed.lines.length,
+          rows_added: result.added,
+          rows_updated: result.updated,
+          rows_skipped: result.skipped,
+          errors
+        }
+      }
     }
     let emailSent = true
     let accountSetupSent = null
@@ -15832,7 +15919,8 @@ app.post('/admin/buyback/cases/:id/credit', requireAdmin, async c => {
       already: !!issued.already,
       email_sent: issued.already ? null : emailSent,
       account_setup_sent: accountSetupSent,
-      case: issued.case
+      case: issued.case,
+      import: importResult
     })
   } catch (e) {
     console.error('[admin/buyback] credit', e)

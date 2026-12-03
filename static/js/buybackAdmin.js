@@ -612,6 +612,11 @@
           <label class="form-label" for="buyback-credit-amount">Store credit (£)</label>
           <input type="text" id="buyback-credit-amount" class="form-input" inputmode="decimal" value="${esc(offerValue)}">
         </div>
+        <div class="form-group">
+          <label class="form-label" for="buyback-cards-csv">Cards received — ManaBox CSV (optional)</label>
+          <input type="file" id="buyback-cards-csv" accept=".csv,text/csv">
+          <p class="admin-text-muted admin-text-small">Imported as cards for sale on the shop when the trade-in is finalised; the store credit you add above is the debit in the accounts.</p>
+        </div>
         <button type="button" class="btn btn-primary" id="buyback-issue-credit">Deliver and add store credit</button>
       ` : ''}
       ${canReject ? `
@@ -691,12 +696,33 @@
       setStatus('Enter the amount of store credit.', true);
       return;
     }
-    if (!window.confirm('Deliver this trade-in and add £' + amount.replace(/^£/, '') + ' of store credit to ' + (row.user_name || 'this account') + '?')) return;
+    const fileInput = document.getElementById('buyback-cards-csv');
+    const file = fileInput && fileInput.files && fileInput.files[0];
+    if (!window.confirm('Deliver this trade-in and add £' + amount.replace(/^£/, '') + ' of store credit to ' + (row.user_name || 'this account') + (file ? ' and import ' + file.name + ' as cards for sale?' : '?'))) return;
     busy = true;
     setStatus('Adding store credit...');
     try {
-      const data = await api('/admin/buyback/cases/' + row.id + '/credit', { method: 'POST', body: { amount } });
+      let data;
+      if (file) {
+        const fd = new FormData();
+        fd.append('amount', amount);
+        fd.append('csv', file, file.name);
+        const res = await fetch(apiBase + '/admin/buyback/cases/' + row.id + '/credit', {
+          method: 'POST',
+          headers: { 'X-Session-Token': tokenFn() || '' },
+          body: fd
+        });
+        data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || data.error || res.statusText || 'Request failed');
+      } else {
+        data = await api('/admin/buyback/cases/' + row.id + '/credit', { method: 'POST', body: { amount } });
+      }
       let message = data.already ? 'This credit was already on the account.' : 'Trade-in delivered and store credit added.';
+      if (data.import && !data.import.error) {
+        message += ` Cards: ${Number(data.import.rows_updated) || 0} updated, ${Number(data.import.rows_added) || 0} added.`;
+      } else if (data.import && data.import.error) {
+        message += ' The card CSV could not be read (' + data.import.error + ').';
+      }
       if (data.email_sent === false) message += ' The confirmation email did not send.';
       if (data.account_setup_sent === true) message += ' They were emailed a link to finish their account.';
       if (data.account_setup_sent === false) message += ' The account setup email did not send.';

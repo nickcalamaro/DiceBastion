@@ -76,8 +76,11 @@
         body: text
       });
       const errors = Array.isArray(result.errors) ? result.errors : [];
-      let msg = `Imported ${result.rows_upserted} of ${result.rows_seen} row(s) from ${pendingFile.name}` +
-        (result.rows_skipped ? `, ${result.rows_skipped} skipped` : '') + '.';
+      const updated = Number(result.rows_updated) || 0;
+      const added = Number(result.rows_added) || 0;
+      let msg = `${updated} card${updated === 1 ? '' : 's'} updated, ${added} card${added === 1 ? '' : 's'} added` +
+        (result.rows_skipped ? `, ${result.rows_skipped} skipped` : '') +
+        ` (from ${pendingFile.name}, ${result.rows_seen} row${result.rows_seen === 1 ? '' : 's'} seen).`;
       if (errors.length) msg += '\n' + errors.slice(0, 20).join('\n');
       setStatus(msg, errors.length ? (result.rows_upserted ? 'warn' : 'err') : 'ok');
       await loadListings();
@@ -170,12 +173,44 @@
 <tbody>${imports.slice(0, 50).map(i => `<tr>
 <td style="white-space:nowrap;">${escapeHtml((i.created_at || '').replace('T', ' ').slice(0, 16))}</td>
 <td>${escapeHtml(i.file_names || '')}</td>
-<td>${i.rows_upserted}/${i.rows_seen}${i.rows_skipped ? ` (${i.rows_skipped} skipped)` : ''}</td>
+<td>${i.rows_upserted}/${i.rows_seen}${i.rows_skipped ? ` (${i.rows_skipped} skipped)` : ''}${i.rows_updated != null ? ` — ${i.rows_updated} updated, ${i.rows_added} added` : ''}</td>
 <td>${escapeHtml(i.status)}</td>
 <td>${escapeHtml(i.errors || '')}</td>
 </tr>`).join('')}</tbody></table></div>`;
     } catch (e) {
       container.innerHTML = '<p class="admin-text-muted">Could not load imports: ' + escapeHtml(e.message || e) + '</p>';
+    }
+  }
+
+  async function loadSettings() {
+    const input = $('card-fx-rate');
+    if (!input) return;
+    try {
+      const data = await api('/admin/cards/settings');
+      input.value = Number(data.gbp_per_eur) > 0 ? data.gbp_per_eur : '';
+    } catch (e) {
+      const status = $('card-fx-status');
+      if (status) status.textContent = 'Could not load the rate: ' + (e.message || e);
+    }
+  }
+
+  async function saveSettings() {
+    const input = $('card-fx-rate');
+    const status = $('card-fx-status');
+    if (!input) return;
+    const value = parseFloat(input.value);
+    if (!Number.isFinite(value) || value <= 0 || value > 100) {
+      if (status) status.textContent = 'Enter a rate between 0.01 and 100.';
+      return;
+    }
+    try {
+      const data = await api('/admin/cards/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ gbp_per_eur: value })
+      });
+      if (status) status.textContent = 'Saved. New imports price EUR cards at ×' + data.gbp_per_eur + '.';
+    } catch (e) {
+      if (status) status.textContent = 'Save failed: ' + (e.message || e);
     }
   }
 
@@ -199,13 +234,15 @@
     }
     fileInput?.addEventListener('change', () => pickFile(fileInput.files && fileInput.files[0]));
     $('card-csv-import-btn')?.addEventListener('click', importPending);
+    $('card-fx-save-btn')?.addEventListener('click', saveSettings);
     $('card-listings-refresh-btn')?.addEventListener('click', loadListings);
     $('card-imports-refresh-btn')?.addEventListener('click', loadImports);
     loadListings();
     loadImports();
+    loadSettings();
   }
 
-  global.CardListingsAdmin = { init, load: () => { loadListings(); loadImports(); } };
+  global.CardListingsAdmin = { init, load: () => { loadListings(); loadImports(); loadSettings(); } };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

@@ -707,8 +707,16 @@ Show archived import products
 <h2 class="admin-section-heading admin-mt-0">Import cards from a ManaBox CSV</h2>
 <p class="admin-text-muted" style="margin: 0 0 1rem; font-size: 0.9375rem; max-width: 52rem;">
 Drag a ManaBox collection export (<code>.csv</code>) onto the box below (or click to browse).
-Required columns: <code>Name</code>, <code>Quantity</code>. Rows upsert by ManaBox ID (or Scryfall ID + foil + condition + language), so re-importing an updated export changes quantities and never unlists cards. Default ask price is the purchase price converted to GBP plus any markup; editing a price here locks it against future imports. Listed cards appear on <strong>shop.dicebastion.com/cards/</strong>. Limits: 1 MB and 400 rows per file.
+Required columns: <code>Name</code>, <code>Quantity</code>. Rows upsert by ManaBox ID (or Scryfall ID + foil + condition + language), so re-importing an updated export updates prices and quantities and never unlists cards — the result line tells you how many cards were updated vs added. Editing a price in the list below locks it against future imports. Listed cards appear on <strong>shop.dicebastion.com/cards/</strong>. Limits: 1 MB and 400 rows per file.
 </p>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem; align-items: end; flex-wrap: wrap;">
+<div>
+<label class="form-label" for="card-fx-rate">EUR → GBP rate (baseline ask price multiplier)</label>
+<input type="number" id="card-fx-rate" class="form-input" step="0.001" min="0.01" max="100" style="max-width: 8rem;" placeholder="0.85">
+</div>
+<button type="button" id="card-fx-save-btn" class="btn btn-secondary">Save rate</button>
+<span id="card-fx-status" class="admin-text-small"></span>
+</div>
 <div id="card-csv-drop" class="card-drop-zone admin-mb-1">
 Drop a ManaBox CSV export here, or click to browse
 <input type="file" id="card-csv-file" accept=".csv,text/csv" style="display: none;">
@@ -1105,7 +1113,7 @@ These codes apply at <strong>shop.dicebastion.com</strong> checkout. Rules live 
 <!-- Orders Tab -->
 <div id="orders-tab" class="tab-content" style="display: none;">
 <h2 id="admin-section-orders" class="admin-section-heading">Record in-person sale <a href="#orders" class="admin-permalink" aria-label="Link to orders">#</a></h2>
-<p class="admin-text-muted admin-mb-1">Cash, bank transfer, or pay later sales for the shop. Adjust the unit price for discounts. Stock is reduced when the sale is saved. Pay later needs a customer name and stays out of the shop accounts until the order is marked delivered.</p>
+<p class="admin-text-muted admin-mb-1">Cash, bank transfer, pay later, or cardmarket sale (cards only) for the shop. Adjust the unit price for discounts. Stock is reduced when the sale is saved. Pay later needs a customer name and stays out of the shop accounts until the order is marked delivered.</p>
 <div class="admin-flex admin-mb-2" style="align-items: center; gap: 0.5rem; flex-wrap: wrap;">
   <div class="admin-flex" style="gap: 0.5rem;">
     <button type="button" class="btn btn-secondary pos-mode-btn active" data-pos-mode="products">Products</button>
@@ -1121,6 +1129,7 @@ These codes apply at <strong>shop.dicebastion.com</strong> checkout. Rules live 
 <option value="cash">Cash</option>
 <option value="bank_transfer">Bank transfer</option>
 <option value="pay_later">Pay later</option>
+<option value="cardmarket">Cardmarket sale (cards only)</option>
 </select>
 </div>
 <div>

@@ -171,24 +171,18 @@ describe('cards as products: listing sync', () => {
     expect(product.category).toContain('Trading Cards')
     expect(product.category).toContain('Wilds of Eldraine: Enchanting Tales')
     expect(product.is_active).toBe(1)
-    // cost-tracked with a FIFO lot at the purchase price, so sales hit the accounts
-    expect(Number(product.cost_tracked)).toBe(1)
+    // Cards carry no COGS: never cost-tracked, no stock cost lot (the trade-in
+    // that brought them in is debited as card buyback credit instead).
+    expect(Number(product.cost_tracked)).toBe(0)
     const lot = await env.DB.prepare(
-      'SELECT * FROM stock_lots WHERE product_id = ? AND notes = ?'
-    ).bind(product.id, `card_listing:${wasteNot.id}`).first()
-    expect(lot).toBeTruthy()
-    expect(lot.quantity_received).toBe(2)
-    expect(lot.quantity_remaining).toBe(2)
-    expect(lot.unit_cost_pence).toBe(Math.round(4.98 * 0.85 * 100))
+      'SELECT * FROM stock_lots WHERE product_id = ?'
+    ).bind(product.id).first()
+    expect(lot).toBeFalsy()
 
-    // USD purchase price has no configured rate -> price on request -> price 0, cost 0
+    // USD purchase price has no configured rate -> price on request -> price 0
     const pricey = await listingByName('Pricey Card')
     const priceyProduct = await productByListingId(pricey.id)
     expect(priceyProduct.price).toBe(0)
-    const priceyLot = await env.DB.prepare(
-      'SELECT * FROM stock_lots WHERE product_id = ? AND notes = ?'
-    ).bind(priceyProduct.id, `card_listing:${pricey.id}`).first()
-    expect(priceyLot.unit_cost_pence).toBe(0)
   })
 
   test('PATCH price/quantity/active syncs to the product row', async () => {
@@ -230,7 +224,7 @@ describe('cards as products: listing sync', () => {
     expect(after.stock_quantity).toBe(3)
   })
 
-  test('DELETE listing archives the product, writes off remaining stock, keeps the row', async () => {
+  test('DELETE listing archives the product and keeps the row (no COGS write-off for cards)', async () => {
     await seed()
     const pricey = await listingByName('Pricey Card')
     const product = await productByListingId(pricey.id)
@@ -243,15 +237,11 @@ describe('cards as products: listing sync', () => {
     expect(after).toBeTruthy()
     expect(after.is_active).toBe(0)
     expect(after.catalog_status).toBe('archived')
-    const lot = await env.DB.prepare(
-      'SELECT quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
-    ).bind(product.id, `card_listing:${pricey.id}`).first()
-    expect(lot.quantity_remaining).toBe(0)
+    // Cards carry no cost lot, so there is nothing to write off.
     const movement = await env.DB.prepare(
       "SELECT * FROM stock_movements WHERE product_id = ? AND movement_type = 'write_off'"
     ).bind(product.id).first()
-    expect(movement).toBeTruthy()
-    expect(movement.reason).toBe('card_listing_removed')
+    expect(movement).toBeFalsy()
   })
 
   test('POST /admin/cards/sync-products re-syncs every listing', async () => {
@@ -280,19 +270,14 @@ describe('cards as products: listing sync', () => {
     const listing = await listingByName('Waste Not')
     expect(Number(listing.ask_price_pence)).toBe(7777)
     expect(Number(listing.ask_price_locked)).toBe(1)
-    // Card products are cost-tracked: stock changes come via the Cards tab
-    // (PATCH listing quantity), not via the Products tab stock field.
-    expect(listing.quantity).toBe(2)
+    // Cards carry no cost lot, so the product stock field maps to listing quantity.
+    expect(listing.quantity).toBe(9)
   })
 
-  test('PATCH listing quantity tops up the cost lot without re-costing sold units', async () => {
+  test('PATCH listing quantity updates product stock only (cards carry no cost lot)', async () => {
     await seed()
     const wasteNot = await listingByName('Waste Not')
     const product = await productByListingId(wasteNot.id)
-    // simulate one unit sold: product stock down, lot consumed
-    await env.DB.prepare('UPDATE products SET stock_quantity = 1 WHERE id = ?').bind(product.id).run()
-    await env.DB.prepare('UPDATE stock_lots SET quantity_remaining = 1 WHERE product_id = ? AND notes = ?')
-      .bind(product.id, `card_listing:${wasteNot.id}`).run()
     const res = await SELF.fetch(`https://localhost/admin/cards/listings/${wasteNot.id}`, {
       method: 'PATCH',
       headers: { ...ADMIN, 'Content-Type': 'application/json' },
@@ -302,10 +287,9 @@ describe('cards as products: listing sync', () => {
     const after = await productByListingId(wasteNot.id)
     expect(after.stock_quantity).toBe(5)
     const lot = await env.DB.prepare(
-      'SELECT quantity_received, quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
-    ).bind(product.id, `card_listing:${wasteNot.id}`).first()
-    expect(lot.quantity_received).toBe(5)
-    expect(lot.quantity_remaining).toBe(4) // 5 - 1 already sold
+      'SELECT * FROM stock_lots WHERE product_id = ?'
+    ).bind(product.id).first()
+    expect(lot).toBeFalsy()
   })
 })
 
@@ -440,27 +424,101 @@ describe('cards as products: cart/checkout validation', () => {
 })
 
 describe('cards as products: accounts recognition', () => {
-  test('a card sale records COGS from the card cost lot', async () => {
+  test('a card sale is revenue in the accounts with zero COGS (no cost lot, no movement)', async () => {
     await seed()
-    const { recordOrderCosts } = await import('./shop-ledger.js')
+    const { recordOrderCosts, buildPnl, ensureLedgerSchema } = await import('./shop-ledger.js')
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_number TEXT, email TEXT, name TEXT, status TEXT,
+        subtotal INTEGER, tax INTEGER, shipping INTEGER, total INTEGER, currency TEXT,
+        payment_status TEXT, payment_method TEXT, sale_channel TEXT,
+        credit_applied_pence INTEGER DEFAULT 0, discount_pence INTEGER DEFAULT 0,
+        delivery_status TEXT, pay_later INTEGER DEFAULT 0, delivered_at TEXT,
+        notes TEXT, created_at TEXT, updated_at TEXT, completed_at TEXT
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS events (
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_name TEXT, event_datetime TEXT,
+        membership_price INTEGER DEFAULT 0, non_membership_price INTEGER DEFAULT 0
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transaction_type TEXT, order_ref TEXT, amount INTEGER, created_at TEXT,
+        sumup_transaction_code TEXT, payment_method TEXT, payment_status TEXT,
+        credit_applied_pence INTEGER DEFAULT 0
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS memberships (
+        membership_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_ref TEXT, plan TEXT
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS finance_settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL
+      )
+    `).run()
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO finance_settings (key, value) VALUES ('books_start_date', '2020-01-01')"
+    ).run()
+    // ensureLedgerSchema short-circuits per isolate (schemaReady), so create the
+    // remaining ledger tables this fresh test DB needs for buildPnl directly.
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS business_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        expense_date TEXT NOT NULL, category TEXT NOT NULL, description TEXT,
+        amount_pence INTEGER NOT NULL, paid_date TEXT, paid_from TEXT,
+        receipt_key TEXT, import_line_id INTEGER
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS supplier_bills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier TEXT, bill_date TEXT, reference TEXT,
+        total_pence INTEGER NOT NULL, invoice_currency TEXT NOT NULL DEFAULT 'GBP',
+        settlement_amount_pence INTEGER
+      )
+    `).run()
+    await ensureLedgerSchema(env.DB)
+
     const wasteNot = await listingByName('Waste Not')
     const product = await productByListingId(wasteNot.id)
+    expect(Number(product.cost_tracked)).toBe(0)
+
+    const now = new Date().toISOString()
+    const order = await env.DB.prepare(`
+      INSERT INTO orders (order_number, email, name, status, subtotal, tax, shipping, total, currency,
+        payment_status, payment_method, sale_channel, created_at, updated_at, completed_at)
+      VALUES ('ORD-CARD', 'buyer@example.com', 'Buyer', 'completed', ?, 0, 0, ?, 'GBP',
+        'PAID', 'cash', 'pos', ?, ?, ?)
+    `).bind(product.price, product.price, now, now, now).run()
+    const orderId = order.meta.last_row_id
     const item = await env.DB.prepare(
       `INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price, subtotal)
-       VALUES (1, ?, 'Waste Not', 1, ?, ?)`
-    ).bind(product.id, product.price, product.price).run()
-    const itemId = item.meta.last_row_id
-    await recordOrderCosts(env.DB, 1, new Date().toISOString())
+       VALUES (?, ?, 'Waste Not', 1, ?, ?)`
+    ).bind(orderId, product.id, product.price, product.price).run()
+
+    // No COGS movement is recorded for a card product.
+    await recordOrderCosts(env.DB, orderId, now)
     const movement = await env.DB.prepare(
       "SELECT * FROM stock_movements WHERE order_item_id = ? AND movement_type = 'sale'"
-    ).bind(itemId).first()
-    expect(movement).toBeTruthy()
-    expect(movement.unit_cost_pence).toBe(Math.round(4.98 * 0.85 * 100))
-    expect(movement.quantity).toBe(1)
-    const lot = await env.DB.prepare(
-      'SELECT quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
-    ).bind(product.id, `card_listing:${wasteNot.id}`).first()
-    expect(lot.quantity_remaining).toBe(1)
+    ).bind(item.meta.last_row_id).first()
+    expect(movement).toBeFalsy()
+
+    // The card line still counts as shop revenue, with zero COGS.
+    const pnl = await buildPnl(env.DB, '2020-01-01', '2999-12-31')
+    expect(pnl.revenue.product_sales_pence).toBe(product.price)
+    expect(pnl.cost_of_goods_sold_pence).toBe(0)
+    expect(pnl.excluded_untracked.lines).toBe(0)
+    const cardRow = pnl.products.find(p => p.product_id === product.id)
+    expect(cardRow.revenue_pence).toBe(product.price)
+    expect(cardRow.cogs_pence).toBe(0)
   })
 })
 

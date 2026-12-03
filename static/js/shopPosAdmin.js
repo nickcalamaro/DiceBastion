@@ -44,6 +44,7 @@
     if (m === 'bank_transfer') return 'Bank transfer';
     if (m === 'store_credit') return 'Store credit';
     if (m === 'pay_later') return 'Pay later';
+    if (m === 'cardmarket') return 'Cardmarket sale';
     if (m === 'sumup') return channel === 'pos' ? 'SumUp (POS)' : 'SumUp';
     return m || '—';
   }
@@ -291,7 +292,8 @@
     ['cash', 'Cash'],
     ['bank_transfer', 'Bank transfer'],
     ['sumup', 'SumUp'],
-    ['store_credit', 'Store credit']
+    ['store_credit', 'Store credit'],
+    ['cardmarket', 'Cardmarket sale (cards only)']
   ];
 
   function normaliseDeliveryPaymentMethod(value) {
@@ -490,8 +492,9 @@
     const notes = document.getElementById('pos-notes')?.value?.trim() || '';
 
     const payLater = paymentMethod === 'pay_later';
-    if (paymentMethod !== 'cash' && paymentMethod !== 'bank_transfer' && !payLater) {
-      setStatus('Choose cash, bank transfer, or pay later.', true);
+    const cardmarket = paymentMethod === 'cardmarket';
+    if (paymentMethod !== 'cash' && paymentMethod !== 'bank_transfer' && !payLater && !cardmarket) {
+      setStatus('Choose cash, bank transfer, pay later, or cardmarket sale.', true);
       return;
     }
     if (payLater && !usableCustomerName(name)) {
@@ -520,6 +523,16 @@
     if (!payloadItems.length) {
       setStatus('Add at least one product line.', true);
       return;
+    }
+    if (cardmarket) {
+      const nonCard = payloadItems.some(function (item) {
+        const p = productsCache.find(function (c) { return Number(c.id) === Number(item.product_id); });
+        return !p || !isCard(p);
+      });
+      if (nonCard) {
+        setStatus('A cardmarket sale can only contain trading cards — remove non-card lines or pick another payment method.', true);
+        return;
+      }
     }
 
     const btn = document.getElementById('pos-submit-btn');

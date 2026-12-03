@@ -2,8 +2,10 @@
  * Shop and events accounts: FIFO stock batches, cost of goods sold, supplier bills,
  * expenses, owner money, and the P&L / balance sheet built from them.
  *
- * Only shop sales with a recorded cost (stock_movements rows) and event tickets count.
- * Drinks walk-ins stay in Club accounts. All amounts are integer pence.
+ * Shop sales count as revenue when the line has a recorded cost (stock_movements
+ * row) OR the product is a trading card (is_card = 1) — cards carry no COGS; the
+ * trade-in that brought them in is already debited as card buyback credit. Event
+ * tickets count too. Drinks walk-ins stay in Club accounts. All amounts are pence.
  */
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -232,14 +234,22 @@ export function movementRecognisedAtSql(movementAlias = 'sm', orderAlias = 'o') 
 /** Creates ledger tables if missing (once per isolate) and seeds books_start_date. */
 export async function ensureLedgerSchema(db) {
   await ensureOrderPayLaterColumns(db)
-  if (schemaReady) {
-    await ensureImportLineFlags(db)
-    return
-  }
+  // These run on every call (not just the first): tests get a fresh D1 per
+  // test while this module's schemaReady flag persists per isolate.
   try {
     await db.prepare('ALTER TABLE products ADD COLUMN cost_tracked INTEGER DEFAULT 0').run()
   } catch (_) {
     // Column already exists
+  }
+  // Card products are revenue without COGS; the accounts queries join this.
+  try {
+    await db.prepare('ALTER TABLE products ADD COLUMN is_card INTEGER NOT NULL DEFAULT 0').run()
+  } catch (_) {
+    // Column already exists
+  }
+  if (schemaReady) {
+    await ensureImportLineFlags(db)
+    return
   }
   for (const sql of SCHEMA_STATEMENTS) {
     await db.prepare(sql).run()
@@ -1490,9 +1500,11 @@ async function collectIncome(db, from, to, booksStart) {
            o.payment_method, o.sale_channel, IFNULL(o.credit_applied_pence, 0) AS credit_applied_pence,
            ${recognisedAt} AS sold_at,
            oi.id AS item_id, oi.product_id, oi.product_name, oi.quantity, oi.subtotal,
-           EXISTS (SELECT 1 FROM stock_movements sm WHERE sm.order_item_id = oi.id AND sm.movement_type = 'sale') AS tracked
+           EXISTS (SELECT 1 FROM stock_movements sm WHERE sm.order_item_id = oi.id AND sm.movement_type = 'sale') AS tracked,
+           IFNULL(p.is_card, 0) AS is_card
     FROM orders o
     JOIN order_items oi ON oi.order_id = o.id
+    LEFT JOIN products p ON p.id = oi.product_id
     WHERE UPPER(COALESCE(o.payment_status, '')) = 'PAID'
       AND NOT ((o.name = 'Walk-in' OR lower(o.email) = 'walk-in') AND IFNULL(o.sale_channel, '') != 'pos')
       AND ${recognisedAt} IS NOT NULL
@@ -1516,9 +1528,11 @@ async function collectIncome(db, from, to, booksStart) {
       ...i,
       net_pence: sumSub > 0 ? Math.round((Number(i.subtotal) || 0) * goodsTotal / sumSub) : 0
     }))
-    const tracked = lines.filter(l => Number(l.tracked))
+    // Cards are revenue without a cost movement: their trade-in was already
+    // debited as card buyback credit, so they carry no COGS.
+    const tracked = lines.filter(l => Number(l.tracked) || Number(l.is_card))
     for (const l of lines) {
-      if (!Number(l.tracked)) {
+      if (!Number(l.tracked) && !Number(l.is_card)) {
         untracked.lines += 1
         untracked.pence += l.net_pence
       }
@@ -1651,7 +1665,8 @@ async function collectMovements(db, from, to) {
     FROM stock_movements sm
     LEFT JOIN orders o ON o.id = sm.order_id
     LEFT JOIN products p ON p.id = sm.product_id
-    WHERE ${movementRecognisedAtSql('sm', 'o')} IS NOT NULL
+    WHERE IFNULL(p.is_card, 0) = 0
+      AND ${movementRecognisedAtSql('sm', 'o')} IS NOT NULL
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) >= ?
       AND substr(${movementRecognisedAtSql('sm', 'o')}, 1, 10) <= ?
     GROUP BY sm.product_id, sm.movement_type, sm.lot_id IS NULL, sm.tag

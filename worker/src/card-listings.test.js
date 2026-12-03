@@ -63,8 +63,9 @@ async function setup() {
       released_at TEXT, image_url TEXT
     )
   `).run()
-  // The listing->product sync keeps a FIFO cost lot; the ledger schema helper
-  // skips creation once its module flag is set, so tests create the tables here.
+  // The listing->product sync touches the ledger schema; the ledger schema
+  // helper skips creation once its module flag is set, so tests create the
+  // tables here.
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS stock_lots (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +128,13 @@ describe('parseListingCsv', () => {
     expect(parseListingCsv('hello world').ok).toBe(false)
     expect(parseListingCsv('').ok).toBe(false)
     expect(parseListingCsv('a,b\n1,2').error).toBe('bad_csv')
+  })
+
+  test('blank purchase currency defaults to EUR (supplier exports are EUR-priced)', () => {
+    const parsed = parseListingCsv('Name,Quantity,Purchase price\r\nNo Currency Card,1,10')
+    expect(parsed.ok).toBe(true)
+    expect(parsed.lines[0].purchase_currency).toBe('EUR')
+    expect(parsed.lines[0].purchase_major).toBe(10)
   })
 
   test('caps rows at the limit', () => {
@@ -283,5 +291,53 @@ describe('recordImport/updateImport', () => {
     const row = await env.DB.prepare('SELECT * FROM card_listing_imports WHERE id = ?').bind(id).first()
     expect(row.rows_upserted).toBe(2)
     expect(row.status).toBe('ok')
+  })
+})
+
+describe('card settings (EUR->GBP rate) and import counts', () => {
+  test('GET/PUT /admin/cards/settings round-trips the rate and imports use it as the baseline', async () => {
+    const def = await SELF.fetch('https://localhost/admin/cards/settings', { headers: ADMIN })
+    expect(def.status).toBe(200)
+    expect((await def.json()).gbp_per_eur).toBe(0.85)
+
+    const bad = await SELF.fetch('https://localhost/admin/cards/settings', {
+      method: 'PUT',
+      headers: { ...ADMIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gbp_per_eur: -1 })
+    })
+    expect(bad.status).toBe(400)
+
+    const put = await SELF.fetch('https://localhost/admin/cards/settings', {
+      method: 'PUT',
+      headers: { ...ADMIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gbp_per_eur: 0.9 })
+    })
+    expect(put.status).toBe(200)
+    expect((await put.json()).gbp_per_eur).toBe(0.9)
+
+    const res = await SELF.fetch('https://localhost/admin/cards/import', {
+      method: 'POST',
+      headers: { ...ADMIN, 'Content-Type': 'text/csv' },
+      body: 'Name,Quantity,ManaBox ID,Purchase price,Purchase price currency\r\nRate Card,1,555,10,EUR'
+    })
+    expect(res.status).toBe(200)
+    const row = await env.DB.prepare(`SELECT ask_price_pence FROM card_listings WHERE name = 'Rate Card'`).first()
+    expect(row.ask_price_pence).toBe(900) // 10 EUR x 0.9
+  })
+
+  test('import reports rows_added vs rows_updated', async () => {
+    const csv = 'Name,Quantity,ManaBox ID,Purchase price,Purchase price currency\r\nCount Card,1,777,5,EUR'
+    const post = () => SELF.fetch('https://localhost/admin/cards/import', {
+      method: 'POST',
+      headers: { ...ADMIN, 'Content-Type': 'text/csv' },
+      body: csv
+    })
+    const first = await (await post()).json()
+    expect(first.rows_added).toBe(1)
+    expect(first.rows_updated).toBe(0)
+    const second = await (await post()).json()
+    expect(second.rows_added).toBe(0)
+    expect(second.rows_updated).toBe(1)
+    expect(second.rows_upserted).toBe(1)
   })
 })
