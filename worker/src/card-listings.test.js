@@ -9,6 +9,7 @@ import {
   LISTINGS_MAX_ROWS
 } from './card-listings.js'
 import { handleInboundCardsEmail, inboundCardsAddress, senderAllowed } from './inbound-cards-email.js'
+import { crc32, zipStore } from './zip-store.js'
 
 const SAMPLE_CSV = [
   'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Signed,Condition,Language,Proxy,Purchase price currency,Added',
@@ -438,5 +439,57 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     const body = await res.json()
     expect(body.ok).toBe(false)
     expect(body.error).toBe('no_csv')
+  })
+
+  test('imports a CSV sniffed from a mislabelled attachment (text/plain .txt)', async () => {
+    const res = await post(SECRET, payload({
+      attachments: [{ name: 'manabox-export.txt', type: 'text/plain', content: Buffer.from(csv, 'utf8').toString('base64') }]
+    }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    expect(await env.DB.prepare(`SELECT id FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()).toBeTruthy()
+  })
+
+  test('imports a CSV from a text/comma-separated-values attachment with a non-csv name', async () => {
+    const res = await post(SECRET, payload({
+      attachments: [{ name: 'export.dat', type: 'text/comma-separated-values', content: Buffer.from(csv, 'utf8').toString('base64') }]
+    }))
+    expect((await res.json()).rows_upserted).toBe(1)
+  })
+
+  test('imports a CSV from a stored zip attachment', async () => {
+    const zip = zipStore([{ name: 'manabox.csv', data: new TextEncoder().encode(csv) }])
+    const res = await post(SECRET, payload({
+      attachments: [{ name: 'manabox.zip', type: 'application/zip', content: Buffer.from(zip).toString('base64') }]
+    }))
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    const audit = await env.DB.prepare(`SELECT file_names FROM card_listing_imports WHERE channel = 'webhook' ORDER BY id DESC LIMIT 1`).first()
+    expect(audit.file_names).toContain('manabox.csv')
+  })
+
+  test('imports a CSV from a deflated zip attachment', async () => {
+    const data = new TextEncoder().encode(csv)
+    const cs = new CompressionStream('deflate-raw')
+    const deflated = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(cs)).arrayBuffer())
+    const name = new TextEncoder().encode('cards.csv')
+    const local = new Uint8Array(30 + name.length + deflated.length)
+    const lv = new DataView(local.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(4, 20, true)
+    lv.setUint16(8, 8, true) // deflate
+    lv.setUint32(14, crc32(data), true)
+    lv.setUint32(18, deflated.length, true)
+    lv.setUint32(22, data.length, true)
+    lv.setUint16(26, name.length, true)
+    local.set(name, 30)
+    local.set(deflated, 30 + name.length)
+    const res = await post(SECRET, payload({
+      attachments: [{ name: 'cards.zip', type: 'application/zip', content: Buffer.from(local).toString('base64') }]
+    }))
+    expect((await res.json()).rows_upserted).toBe(1)
   })
 })

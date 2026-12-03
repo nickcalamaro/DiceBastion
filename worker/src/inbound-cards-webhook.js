@@ -14,7 +14,7 @@
 
 import PostalMime from 'postal-mime'
 import { importCsvParts } from './card-listings.js'
-import { extractCsvParts, notifyImportResult, senderAllowed } from './inbound-cards-email.js'
+import { base64ToBytes, csvPartsFromAttachments, extractCsvParts, looksLikeCsv, notifyImportResult, senderAllowed } from './inbound-cards-email.js'
 
 function secretMatches(provided, expected) {
   const a = String(provided || '')
@@ -73,24 +73,23 @@ function firstEmail(value) {
 }
 
 async function partsFromPayload(data) {
-  const parts = []
   const attachments = data.attachments || (data.email && data.email.attachments) || []
-  for (const att of attachments) {
-    const name = String(att.name || att.filename || '')
-    const type = String(att.type || att.content_type || att.contentType || '')
-    if (/\.csv$/i.test(name) || type.includes('csv')) {
-      parts.push({ filename: name || 'attachment.csv', text: decodeBase64ToText(att.content) })
-    }
-  }
+  // Accept .csv names, csv MIME types, zips containing a CSV, and any attachment
+  // whose content sniffs as a ManaBox CSV — clients label .csv variously
+  // (text/comma-separated-values, application/octet-stream, text/plain).
+  const parts = await csvPartsFromAttachments(attachments, {
+    decodeText: decodeBase64ToText,
+    decodeBytes: base64ToBytes
+  })
   if (!parts.length && data.raw) {
     try {
       const parsed = await new PostalMime().parse(String(data.raw))
-      parts.push(...extractCsvParts(parsed))
+      parts.push(...await extractCsvParts(parsed))
     } catch (e) {
       console.error('[inbound-cards-webhook] raw MIME parse failed:', e)
     }
   }
-  if (!parts.length && data.text && /^\s*name\s*,/i.test(String(data.text))) {
+  if (!parts.length && data.text && looksLikeCsv(String(data.text))) {
     parts.push({ filename: 'message-body.csv', text: String(data.text) })
   }
   return parts
@@ -136,7 +135,7 @@ export function registerInboundCardsWebhook(app) {
     const parts = await partsFromPayload(data)
     if (!parts.length) {
       const result = await importCsvParts(c.env, [], { sender: from, recipient: to, subject, channel: 'webhook', source: 'email_import' })
-      await notifyImportResult(c.env, { from, subject, expected: to || 'inbound webhook', result, errorText: 'No CSV attachment found. Attach a ManaBox export (.csv).' })
+      await notifyImportResult(c.env, { from, subject, expected: to || 'inbound webhook', result, errorText: 'No CSV found. Attach a ManaBox export (.csv, or .zip it if your mail client\'s CSV type is rejected), or paste the CSV into the message body.' })
       return c.json({ ok: false, error: 'no_csv' })
     }
 

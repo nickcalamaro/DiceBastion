@@ -95,17 +95,101 @@ export async function sendMail(env, { to, subject, text, emailType = 'card_listi
   }
 }
 
-export function extractCsvParts(parsed) {
+/** ManaBox CSV exports start with a "Name," header row — used to sniff CSVs
+ *  whose filename/MIME type the mail client got wrong (Gmail sends .csv as
+ *  text/comma-separated-values, some clients as application/octet-stream). */
+export function looksLikeCsv(text) {
+  return /^\s*name\s*,/i.test(String(text || ''))
+}
+
+export function base64ToBytes(value) {
+  const s = String(value || '').replace(/\s+/g, '')
+  if (!/^[A-Za-z0-9+/=]+$/.test(s) || s.length % 4 !== 0) return null
+  try {
+    const bin = atob(s)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes
+  } catch (_) {
+    return null
+  }
+}
+
+const MAX_INFLATED_BYTES = 5_000_000
+
+/** Minimal ZIP reader (stored + deflate local-file entries) with a size cap,
+ *  so a zipped ManaBox export can be attached when the client's CSV MIME type
+ *  is one the inbound provider rejects. */
+async function unzipAny(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const out = []
+  let offset = 0
+  while (offset + 30 <= bytes.length && view.getUint32(offset, true) === 0x04034b50) {
+    const method = view.getUint16(offset + 8, true)
+    const nameLen = view.getUint16(offset + 26, true)
+    const extraLen = view.getUint16(offset + 28, true)
+    const compSize = view.getUint32(offset + 18, true)
+    const nameStart = offset + 30
+    const dataStart = nameStart + nameLen + extraLen
+    if (dataStart + compSize > bytes.length) break
+    const name = new TextDecoder().decode(bytes.subarray(nameStart, nameStart + nameLen))
+    let data = bytes.subarray(dataStart, dataStart + compSize)
+    if (method === 8) {
+      try {
+        const ds = new DecompressionStream('deflate-raw')
+        const stream = new Blob([data]).stream().pipeThrough(ds)
+        const buf = await new Response(stream).arrayBuffer()
+        data = new Uint8Array(buf)
+      } catch (_) {
+        break
+      }
+    } else if (method !== 0) {
+      offset = dataStart + compSize
+      continue
+    }
+    if (data.length > MAX_INFLATED_BYTES) break
+    out.push({ name, data })
+    offset = dataStart + compSize
+  }
+  return out
+}
+
+/** Pull CSV parts out of a parsed message's attachments. `decodeText` turns an
+ *  attachment's `content` into text (base64 for webhook payloads, bytes for
+ *  postal-mime); `decodeBytes` turns it into bytes for zip handling. Accepts
+ *  .csv names, csv MIME types, zips containing a CSV, and any attachment whose
+ *  content sniffs as a ManaBox CSV. */
+export async function csvPartsFromAttachments(attachments, { decodeText, decodeBytes }) {
   const parts = []
-  for (const att of parsed.attachments || []) {
-    const name = String(att.filename || '')
-    const type = String(att.mimeType || att.contentType || '')
-    if (/\.csv$/i.test(name) || type.includes('csv')) {
-      parts.push({ filename: name || 'attachment.csv', text: new TextDecoder().decode(att.content) })
+  for (const att of attachments || []) {
+    const name = String(att.name || att.filename || '')
+    const type = String(att.type || att.content_type || att.contentType || att.mimeType || '')
+    if (/\.zip$/i.test(name) || type.includes('zip')) {
+      const bytes = decodeBytes(att.content)
+      if (!bytes) continue
+      for (const f of await unzipAny(bytes)) {
+        const text = new TextDecoder().decode(f.data)
+        if (/\.csv$/i.test(f.name) || looksLikeCsv(text)) {
+          parts.push({ filename: f.name || 'archived.csv', text })
+        }
+      }
+      continue
+    }
+    const text = decodeText(att.content)
+    if (/\.csv$/i.test(name) || type.includes('csv') || looksLikeCsv(text)) {
+      parts.push({ filename: name || 'attachment.csv', text })
     }
   }
+  return parts
+}
+
+export async function extractCsvParts(parsed) {
+  const parts = await csvPartsFromAttachments(parsed.attachments || [], {
+    decodeText: c => new TextDecoder().decode(c),
+    decodeBytes: c => (c instanceof Uint8Array ? c : base64ToBytes(c))
+  })
   // Fallback: the plain-text body itself is a CSV (starts with a header row)
-  if (!parts.length && parsed.text && /^\s*name\s*,/i.test(parsed.text)) {
+  if (!parts.length && parsed.text && looksLikeCsv(parsed.text)) {
     parts.push({ filename: 'message-body.csv', text: parsed.text })
   }
   return parts
@@ -114,7 +198,7 @@ export function extractCsvParts(parsed) {
 /** Confirmation/failure reply + staff notification after an import attempt. */
 export async function notifyImportResult(env, { from, subject, expected, result, errorText }) {
   const summary = errorText
-    ? `Your card list could not be imported.\n\n${errorText}\n\nSend a ManaBox CSV export (one .csv attachment) to ${expected}.`
+    ? `Your card list could not be imported.\n\n${errorText}\n\nSend a ManaBox CSV export (a .csv/.zip attachment, or pasted into the message body) to ${expected}.`
     : `Card import ${result.status === 'ok' ? 'complete' : result.status}: ` +
       `${result.rowsUpserted} listing(s) added/updated, ${result.rowsSkipped} skipped` +
       (result.errors.length ? `\n\nNotes:\n${result.errors.slice(0, 20).join('\n')}` : '') +
@@ -181,10 +265,10 @@ export async function handleInboundCardsEmail(message, env, ctx) {
     return
   }
 
-  const parts = extractCsvParts(parsed)
+  const parts = await extractCsvParts(parsed)
   if (!parts.length) {
     const result = await importCsvParts(env, [], { sender: from, recipient: to, subject, channel: 'email', source: 'email_import' })
-    await notifyImportResult(env, { from, subject, expected, result, errorText: 'No CSV attachment found. Attach a ManaBox export (.csv).' })
+    await notifyImportResult(env, { from, subject, expected, result, errorText: 'No CSV found. Attach a ManaBox export (.csv, or .zip it), or paste the CSV into the message body.' })
     return
   }
 

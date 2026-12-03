@@ -104,13 +104,28 @@ No SMTP credentials needed: outbound replies use the existing
 
 ## 5. Sending a list
 
-- Email: attach the ManaBox CSV export and send to any address on `inbound.dicebastion.com` (e.g. `cards@inbound.dicebastion.com`)
-  directly (the `cards@dicebastion.com` Zoho alias is optional convenience).
-  The sender must be on the whitelist. Sender gets a confirmation
-  email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
-  `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message, 10 CSV files,
-  1 MB and 400 rows per file. With a catch-all route, any recipient on `inbound.dicebastion.com`
-  matches the route; other addresses on that subdomain are not processed.
+- Email: send the ManaBox CSV export to any address on `inbound.dicebastion.com`
+  (e.g. `cards@inbound.dicebastion.com`) directly (the `cards@dicebastion.com`
+  Zoho alias is optional convenience). The sender must be on the whitelist.
+  Sender gets a confirmation email with counts; staff (`BUYBACK_NOTIFY_EMAIL`,
+  falling back to `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message,
+  10 CSV files, 1 MB and 400 rows per file. With a catch-all route, any
+  recipient on `inbound.dicebastion.com` matches the route.
+
+  How to get the CSV to the worker — MailerSend **rejects the whole message at
+  the route** if an attachment has a MIME type it does not support, and Gmail
+  labels `.csv` files `text/comma-separated-values`, which is one of those.
+  In that case the webhook never fires (activity log shows "Attachments contain
+  an unsupported file type"). Any of these works:
+
+  1. **Paste the CSV into the message body** (no attachment) — simplest and
+     always accepted.
+  2. **Zip the export** (`manabox.zip` containing the `.csv`) — `application/zip`
+     is supported and the worker unpacks it.
+  3. Attach the `.csv` as-is from a client that sends a supported type
+     (`text/csv`, `application/octet-stream`, …) — the worker also sniffs
+     attachment content, so a mislabelled CSV (e.g. `.txt`/`text/plain`) is
+     still imported.
 - HTTP API (once deployed): `POST https://dicebastion.com/api/admin/cards/import`
   with `X-Admin-Key` and a raw `text/csv` body or `{"csv": "..."}` JSON:
 
