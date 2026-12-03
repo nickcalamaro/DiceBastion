@@ -1,13 +1,13 @@
 # Smart mailbox for card listings ("cards for sale")
 
-Email a ManaBox CSV export to a secret address and the Worker adds/updates the
+Email a ManaBox CSV export to cards@dicebastion.com and the Worker adds/updates the
 matching rows in `card_listings`, shown on `https://shop.dicebastion.com/cards/`
 via `GET /api/cards/for-sale`.
 
 ```
 ManaBox CSV export
-  → email to wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com   (Zoho alias + forward)
-  → forwarded to wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com
+  → email to cards@dicebastion.com   (Zoho alias + forward)
+  → forwarded to cards@in.dicebastion.com
   → MailerSend Inbound Route (MX on in.dicebastion.com → inbound.mailersend.net)
   → webhook POST https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>
   → CSV parse, D1 upsert, audit row in card_listing_imports
@@ -46,7 +46,7 @@ help article <https://www.mailersend.com/help/inbound-route>, dashboard guide
 name, set the inbound address to the custom subdomain `in.dicebastion.com`
 (tick "Inbound domain forwarding"; the MX record from step 1 is what MailerSend
 checks), add a catch filter `catch_recipient` = `equal` =
-`wouiy5y2u35ygn23857hnt2378n2378` (the **local part only**), and add a forward of
+`cards` (the **local part only**), and add a forward of
 type **webhook** with the endpoint URL below. Attachments are included by
 default (`include_attachments` defaults to `true`).
 
@@ -62,7 +62,7 @@ API token (domain_id = your dicebastion.com domain ID from `GET /v1/domains`):
   "inbound_priority": 100,
   "catch_filter": {
     "type": "catch_recipient",
-    "filters": [{ "comparer": "equal", "value": "wouiy5y2u35ygn23857hnt2378n2378" }]
+    "filters": [{ "comparer": "equal", "value": "cards" }]
   },
   "catch_type": "one",
   "match_filter": { "type": "match_all" },
@@ -80,10 +80,10 @@ the worker answers that ping with 200 automatically.
 
 ## 3. Zoho — make the exact @dicebastion.com address reach the subdomain
 
-1. Zoho Mail admin: add `wouiy5y2u35ygn23857hnt2378n2378` as an alias on the
+1. Zoho Mail admin: add `cards` as an alias on the
    owning mailbox (e.g. `jen@dicebastion.com`), or a group address.
 2. Email filter / routing rule: if recipient equals that address, forward to
-   `wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com` (external forwarding
+   `cards@in.dicebastion.com` (external forwarding
    may need confirming + admin allowance in Zoho).
 3. Optional: keep a copy in the Zoho mailbox.
 
@@ -97,7 +97,7 @@ wrangler secret put CARDS_INBOUND_ALLOWED_SENDERS   # e.g. jen@dicebastion.com,n
 # wrangler secret put CARD_LISTINGS_GBP_PER_EUR     # default 0.85
 # wrangler secret put CARD_LISTINGS_MARKUP_PERCENT  # default 0 (e.g. 20 for +20%)
 # optional, only if using the Cloudflare Email Workers ingress instead:
-# wrangler secret put CARDS_INBOUND_ADDRESS         # <random>@in.dicebastion.com
+# wrangler secret put CARDS_INBOUND_ADDRESS         # cards@in.dicebastion.com (only for the CF Email Workers ingress)
 wrangler d1 execute dicebastion --remote --file=migrations/0027_card_listings.sql
 wrangler deploy   # or push to master; .github/workflows/test-deploy.yml runs tests then deploys
 ```
@@ -108,7 +108,7 @@ No SMTP credentials needed: outbound replies use the existing
 ## 5. Sending a list
 
 - Email: attach the ManaBox CSV export and send to
-  `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com`. Sender gets a confirmation
+  `cards@dicebastion.com`. Sender gets a confirmation
   email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
   `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message, 10 CSV files,
   1 MB and 400 rows per file.
@@ -134,7 +134,7 @@ Two independent layers; both must pass:
 
 1. **URL/recipient secret** — the webhook URL contains a long random secret
    (`CARDS_INBOUND_WEBHOOK_SECRET`, compared in constant time; 401 without it),
-   and the email ingress only accepts mail to the secret recipient address.
+   and the email ingress only accepts mail to the configured recipient address.
    Rotate by changing the secret and the MailerSend route URL.
 2. **Sender whitelist in the database** (`card_listing_senders`, migration
    0028, seeded with `ncalamaro@gmail.com`). If the table has any active rows,
@@ -158,17 +158,17 @@ Every import (success or failure) is recorded in `card_listing_imports`.
    SPF `include:_spf.mailersend.net`. Apex stays on Zoho.
 2. MailerSend: Email → Domains → dicebastion.com → Manage → Inbound Routing →
    Add an Inbound Route. Inbound domain `in.dicebastion.com`; catch filter
-   `catch_recipient` = `equal` = `wouiy5y2u35ygn23857hnt2378n2378` (local part
+   `catch_recipient` = `equal` = `cards` (local part
    only); match `match_all`; forward `webhook` →
    `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`.
    Attachments are included by default. The endpoint must answer MailerSend's
    `webhook.test` ping with 2xx — it does.
-3. Zoho: alias `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com` on your
+3. Zoho: alias `cards@dicebastion.com` on your
    mailbox + filter forwarding it to
-   `wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com`.
+   `cards@in.dicebastion.com`.
 4. Worker: secrets set, migrations 0027 + 0028 applied, deployed.
 5. Send: email a ManaBox CSV export as an attachment to
-   `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com` from a whitelisted
+   `cards@dicebastion.com` from a whitelisted
    address. You get a confirmation email; cards appear on
    https://shop.dicebastion.com/cards/. Manage the whitelist in the admin.
 
