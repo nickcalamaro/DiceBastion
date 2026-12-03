@@ -4,13 +4,9 @@ Setup steps
 - npm i -g wrangler
 
 2) Configure D1 binding
-- Apply SQL migrations in order: `wrangler d1 execute dicebastion --remote --file=migrations/0001_add_seo_description.sql` (and 0002–0005 as needed)
-- `0003_query_indexes.sql` — safe to re-run (IF NOT EXISTS)
-- `0004_schema_tables.sql` — promo_codes, sponsored_memberships, email_verification_tokens
-- `0005_additive_columns.sql` — one-time column adds for fresh databases only
-- `0009_product_ean_archive.sql` — product `ean` + `catalog_status` (archived imports stay in DB, hidden from the shop)
-- `0027_card_listings.sql` — `card_listings` + `card_listing_imports` for cards-for-sale imported from ManaBox CSVs in the admin (see `docs/card-listings.md`)
-- `0029_drop_card_listing_senders.sql` — drops the unused `card_listing_senders` table from the retired email-ingress design
+- Migrations live in `migrations/`. Fresh database: `wrangler d1 migrations apply dicebastion --remote`
+- Do NOT run `migrations apply` on the production D1: it was created out-of-band and is already fully migrated (`d1_migrations` populated); the historic files contain unguarded `ALTER`s that fail with "duplicate column name"
+- Cards-for-sale schema: `0027_card_listings.sql`, `0030_cards_as_products.sql` (details in `docs/card-listings.md`)
 
 3) Set secrets
 - wrangler secret put SUMUP_CLIENT_ID

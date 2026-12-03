@@ -25,6 +25,7 @@ import {
 } from './buyback-admin.js'
 import { BUYBACK_CONDITIONS } from './buyback-cards.js'
 import { ensureLedgerSchema, consumeFifo } from './shop-ledger.js'
+import { scryfallImageUrlAtSize } from './mtgjson-import.js'
 
 export const LISTINGS_MAX_ROWS = 400
 export const LISTINGS_MAX_CHARS = 1_000_000
@@ -212,7 +213,8 @@ export function cardProductFields(listing) {
     price: Number.isInteger(ask) && ask > 0 ? ask : 0, // 0 = price on request (POS-only)
     currency: 'GBP',
     stock_quantity: Math.max(0, Math.min(250, Math.trunc(Number(listing.quantity) || 0))),
-    image_url: listing.image_url || null,
+    // upgrade any stored Scryfall thumb/small URL to the large variant
+    image_url: scryfallImageUrlAtSize(listing.image_url, SHOP_IMAGE_SIZE) || listing.image_url || null,
     category: [CARD_CATEGORY, setName].filter(Boolean).join(', '),
     summary: summaryParts.join(' · ').slice(0, 300) || null,
     description: descParts.join('\n\n').slice(0, 2000) || null,
@@ -318,6 +320,17 @@ export async function syncListingToProduct(env, listing) {
     productId = res.meta?.last_row_id || null
   }
   if (productId) await syncCardStockLot(env, listing, productId)
+  // Upgrade the listing's own stored image to the shop size too (legacy
+  // /cards/for-sale endpoint and the admin table read this column).
+  const upgradedImage = scryfallImageUrlAtSize(listing.image_url, SHOP_IMAGE_SIZE)
+  if (upgradedImage && upgradedImage !== listing.image_url) {
+    try {
+      await db.prepare('UPDATE card_listings SET image_url = ?, updated_at = strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id = ?')
+        .bind(upgradedImage, listing.id).run()
+    } catch (e) {
+      console.error('[cards] image upgrade failed for listing', listing.id, e)
+    }
+  }
   return productId
 }
 
@@ -389,13 +402,18 @@ export async function archiveCardProduct(env, listingId) {
   `).bind(listingId).run()
 }
 
+// The catalog stores Scryfall's 146px thumb (right for buyback search rows);
+// the shop tiles and modal need more, so store the `large` (672x936) variant —
+// same CDN object, size is the first path segment.
+const SHOP_IMAGE_SIZE = 'large'
+
 async function imageForScryfallId(env, scryfallId) {
   if (!scryfallId) return null
   try {
     const row = await env.DB.prepare(
       'SELECT image_url FROM mtg_printings WHERE scryfall_id = ? LIMIT 1'
     ).bind(scryfallId).first()
-    return row?.image_url || null
+    return scryfallImageUrlAtSize(row?.image_url, SHOP_IMAGE_SIZE) || null
   } catch (_) {
     return null // catalog not synced yet
   }

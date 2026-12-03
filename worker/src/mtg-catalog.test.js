@@ -5,6 +5,7 @@ import {
   mapSetCard,
   printingInsertSql,
   rowsFromSet,
+  scryfallImageUrlAtSize,
   setsToSync,
   thumbFromScryfall
 } from './mtgjson-import.js'
@@ -147,6 +148,31 @@ describe('MTGJSON import rules', () => {
     expect(thumbFromScryfall({ image_uris: { small: 'https://cards.scryfall.io/small/front/a/b/card.jpg' } })).toBeNull()
     expect(thumbFromScryfall({ image_uris: { thumb: 'http://cards.scryfall.io/thumb.webp' } })).toBeNull()
     expect(thumbFromScryfall({ image_uris: { thumb: 'https://example.com/card.webp' } })).toBeNull()
+  })
+
+  test('scryfallImageUrlAtSize rewrites the CDN size segment', () => {
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'large'))
+      .toBe('https://cards.scryfall.io/large/front/a/b/card.webp')
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/small/front/a/b/card.jpg', 'large'))
+      .toBe('https://cards.scryfall.io/large/front/a/b/card.jpg')
+    // already at the wanted size: unchanged
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/large/front/a/b/card.webp', 'large'))
+      .toBe('https://cards.scryfall.io/large/front/a/b/card.webp')
+    // png variant for maximum quality
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'png'))
+      .toBe('https://cards.scryfall.io/png/front/a/b/card.webp')
+    // non-Scryfall / non-image / invalid URLs pass through untouched
+    expect(scryfallImageUrlAtSize('https://cards.example/waste-not.png', 'large'))
+      .toBe('https://cards.example/waste-not.png')
+    expect(scryfallImageUrlAtSize('http://cards.scryfall.io/thumb/front/a/b/card.webp', 'large'))
+      .toBe('http://cards.scryfall.io/thumb/front/a/b/card.webp')
+    expect(scryfallImageUrlAtSize('https://api.scryfall.com/cards/abc', 'large'))
+      .toBe('https://api.scryfall.com/cards/abc')
+    expect(scryfallImageUrlAtSize('not a url', 'large')).toBe('not a url')
+    expect(scryfallImageUrlAtSize(null, 'large')).toBe(null)
+    // unknown requested size: unchanged
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'huge'))
+      .toBe('https://cards.scryfall.io/thumb/front/a/b/card.webp')
   })
 
   test('inserts new rows without rewriting old ones, and escapes quotes', () => {

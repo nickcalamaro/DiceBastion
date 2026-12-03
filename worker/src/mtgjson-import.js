@@ -181,6 +181,33 @@ export function thumbFromScryfall(card) {
   return parsed.toString()
 }
 
+/** Scryfall CDN image sizes — the first path segment of a cards.scryfall.io URL. */
+const SCRYFALL_IMAGE_SIZES = new Set(['png', 'border_crop', 'art_crop', 'small', 'normal', 'large', 'thumb'])
+
+/**
+ * Rewrite a stored Scryfall image URL to another CDN size (e.g. thumb -> large
+ * for the /cards/ shop tiles). cards.scryfall.io encodes the size as the first
+ * path segment, so this works for every already-stored thumb. Non-Scryfall or
+ * unrecognised URLs are returned unchanged.
+ */
+export function scryfallImageUrlAtSize(url, size) {
+  const wanted = String(size || '')
+  if (!SCRYFALL_IMAGE_SIZES.has(wanted)) return url
+  if (typeof url !== 'string' || !url) return url
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    return url
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.scryfall.io')) return url
+  const segments = parsed.pathname.split('/').filter(Boolean)
+  if (!segments.length || !SCRYFALL_IMAGE_SIZES.has(segments[0])) return url
+  segments[0] = wanted
+  parsed.pathname = '/' + segments.join('/')
+  return parsed.toString()
+}
+
 export function rowsFromSet(set) {
   const byId = new Map()
   for (const card of set?.cards || []) {

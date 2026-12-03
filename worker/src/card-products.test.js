@@ -126,7 +126,7 @@ async function createSchema() {
   `).run()
   await env.DB.prepare(`
     INSERT OR REPLACE INTO mtg_printings (scryfall_id, name, set_code, image_url)
-    VALUES ('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b', 'Waste Not', 'WOT', 'https://cards.example/waste-not.png')
+    VALUES ('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b', 'Waste Not', 'WOT', 'https://cards.scryfall.io/thumb/front/f/5/wastenot.webp')
   `).run()
   await env.DB.prepare(`
     INSERT OR IGNORE INTO products (name, slug, price, currency, stock_quantity, category, is_active)
@@ -163,7 +163,11 @@ describe('cards as products: listing sync', () => {
     expect(product.price).toBe(Math.round(4.98 * 0.85 * 100))
     expect(product.currency).toBe('GBP')
     expect(product.stock_quantity).toBe(2)
-    expect(product.image_url).toBe('https://cards.example/waste-not.png')
+    // stored catalog thumb is upgraded to the large CDN variant for the shop
+    expect(product.image_url).toBe('https://cards.scryfall.io/large/front/f/5/wastenot.webp')
+    // the listing row itself is upgraded too (legacy endpoint + admin table)
+    const upgraded = await env.DB.prepare('SELECT image_url FROM card_listings WHERE id = ?').bind(wasteNot.id).first()
+    expect(upgraded.image_url).toBe('https://cards.scryfall.io/large/front/f/5/wastenot.webp')
     expect(product.category).toContain('Trading Cards')
     expect(product.category).toContain('Wilds of Eldraine: Enchanting Tales')
     expect(product.is_active).toBe(1)
@@ -457,6 +461,22 @@ describe('cards as products: accounts recognition', () => {
       'SELECT quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
     ).bind(product.id, `card_listing:${wasteNot.id}`).first()
     expect(lot.quantity_remaining).toBe(1)
+  })
+})
+
+describe('cards as products: image size upgrade', () => {
+  test('sync upgrades an existing thumb image_url on both listing and product', async () => {
+    await createSchema()
+    await env.DB.prepare(`
+      INSERT INTO card_listings (dedupe_key, name, scryfall_id, image_url, quantity, ask_price_pence)
+      VALUES ('mb:img', 'Img Card', 'some-id', 'https://cards.scryfall.io/thumb/front/a/b/c.webp', 1, 100)
+    `).run()
+    const listing = await env.DB.prepare(`SELECT * FROM card_listings WHERE dedupe_key = 'mb:img'`).first()
+    const pid = await syncListingToProduct(env, listing)
+    const product = await env.DB.prepare('SELECT image_url FROM products WHERE id = ?').bind(pid).first()
+    expect(product.image_url).toBe('https://cards.scryfall.io/large/front/a/b/c.webp')
+    const after = await env.DB.prepare('SELECT image_url FROM card_listings WHERE id = ?').bind(listing.id).first()
+    expect(after.image_url).toBe('https://cards.scryfall.io/large/front/a/b/c.webp')
   })
 })
 
