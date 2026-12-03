@@ -45,8 +45,8 @@ help article <https://www.mailersend.com/help/inbound-route>, dashboard guide
 **Manage** → scroll to **Inbound Routing** → **Add an Inbound Route**. Give it a
 name, set the inbound address to the custom subdomain `in.dicebastion.com`
 (tick "Inbound domain forwarding"; the MX record from step 1 is what MailerSend
-checks), add a catch filter `catch_recipient` = `equal` =
-`cards` (the **local part only**), and add a forward of
+checks), use a **catch-all** (no catch filter — the sender whitelist in the
+worker is the gate), and add a forward of
 type **webhook** with the endpoint URL below. Attachments are included by
 default (`include_attachments` defaults to `true`).
 
@@ -60,11 +60,7 @@ API token (domain_id = your dicebastion.com domain ID from `GET /v1/domains`):
   "domain_enabled": true,
   "inbound_domain": "in.dicebastion.com",
   "inbound_priority": 100,
-  "catch_filter": {
-    "type": "catch_recipient",
-    "filters": [{ "comparer": "equal", "value": "cards" }]
-  },
-  "catch_type": "one",
+  "catch_filter": { "type": "catch_all" },
   "match_filter": { "type": "match_all" },
   "include_attachments": true,
   "forwards": [
@@ -108,12 +104,12 @@ No SMTP credentials needed: outbound replies use the existing
 
 ## 5. Sending a list
 
-- Email: attach the ManaBox CSV export and send to **`cards@in.dicebastion.com`**
+- Email: attach the ManaBox CSV export and send to any address on `in.dicebastion.com` (e.g. `cards@in.dicebastion.com`)
   directly (the `cards@dicebastion.com` Zoho alias is optional convenience).
   The sender must be on the whitelist. Sender gets a confirmation
   email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
   `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message, 10 CSV files,
-  1 MB and 400 rows per file. Only the `cards` recipient on `in.dicebastion.com`
+  1 MB and 400 rows per file. With a catch-all route, any recipient on `in.dicebastion.com`
   matches the route; other addresses on that subdomain are not processed.
 - HTTP API (once deployed): `POST https://dicebastion.com/api/admin/cards/import`
   with `X-Admin-Key` and a raw `text/csv` body or `{"csv": "..."}` JSON:
@@ -147,17 +143,23 @@ Two independent layers; both must pass:
    URL secret by changing the secret and the MailerSend route URL.
 2. **Sender whitelist in the database** (`card_listing_senders`, migration
    0028, seeded with `ncalamaro@gmail.com`). If the table has any active rows,
-   only those senders may import (403 / bounce otherwise). If the table is
-   empty, the `CARDS_INBOUND_ALLOWED_SENDERS` env var is the fallback; with
-   neither configured the endpoint fails closed. Manage it via admin-only
-   endpoints — the list is never exposed publicly:
+   only those senders may import (403 / bounce otherwise). Rows can be full
+   addresses (`ncalamaro@gmail.com`) or bare domains (`gmail.com` / `@gmail.com`
+   — matches any local part at that domain). If the table is empty, the
+   `CARDS_INBOUND_ALLOWED_SENDERS` env var is the fallback; with neither
+   configured the endpoint fails closed. Manage it via admin-only endpoints —
+   the list is never exposed publicly:
 
    - `GET /admin/cards/senders` — list whitelisted senders
-   - `POST /admin/cards/senders` `{"email": "..."}` — add/reactivate (201)
+   - `POST /admin/cards/senders` `{"email": "..."}` — add/reactivate (201); accepts an address or a domain
    - `DELETE /admin/cards/senders/:id` — remove
 
-   Admin auth is the usual `X-Admin-Key` or admin session. Sender matching is
-   case-insensitive on the full address.
+   Admin auth is the usual `X-Admin-Key` or admin session. Matching is
+   case-insensitive.
+
+The recipient address on `in.dicebastion.com` needs no filtering: use a
+catch-all route there — any recipient on that subdomain reaches the webhook,
+and the sender whitelist is the gate.
 
 Every import (success or failure) is recorded in `card_listing_imports`.
 
@@ -166,9 +168,8 @@ Every import (success or failure) is recorded in `card_listing_imports`.
 1. DNS is already done: `in.dicebastion.com` MX → `inbound.mailersend.net`,
    SPF `include:_spf.mailersend.net`. Apex stays on Zoho.
 2. MailerSend: Email → Domains → dicebastion.com → Manage → Inbound Routing →
-   Add an Inbound Route. Inbound domain `in.dicebastion.com`; catch filter
-   `catch_recipient` = `equal` = `cards` (local part
-   only); match `match_all`; forward `webhook` →
+   Add an Inbound Route. Inbound domain `in.dicebastion.com`; **catch-all**
+   (no catch filter); match `match_all`; forward `webhook` →
    `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`.
    Attachments are included by default. The endpoint must answer MailerSend's
    `webhook.test` ping with 2xx — it does.

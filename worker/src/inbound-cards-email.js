@@ -39,18 +39,26 @@ export async function senderAllowed(env, from) {
   const email = String(from || '').trim().toLowerCase()
   if (!email) return false
   try {
-    const count = await env.DB.prepare(
-      'SELECT COUNT(*) AS n FROM card_listing_senders WHERE is_active = 1'
-    ).first()
-    if (count && Number(count.n) > 0) {
-      const hit = await env.DB.prepare(
-        'SELECT 1 AS ok FROM card_listing_senders WHERE is_active = 1 AND lower(email) = ? LIMIT 1'
-      ).bind(email).first()
-      return !!hit
+    const { results } = await env.DB.prepare(
+      'SELECT email FROM card_listing_senders WHERE is_active = 1'
+    ).all()
+    if (results && results.length) {
+      // Rows may be full addresses (ncalamaro@gmail.com) or bare domains
+      // (gmail.com / @gmail.com); a bare domain matches any local part.
+      return results.some(r => {
+        const a = String(r.email || '').trim().toLowerCase().replace(/^@/, '')
+        if (!a) return false
+        return email === a || (!a.includes('@') && email.endsWith('@' + a))
+      })
     }
   } catch (_) { /* table not migrated yet — fall through to env var */ }
   const allowed = inboundAllowedSenders(env)
-  if (allowed.length) return allowed.includes(email)
+  if (allowed.length) {
+    return allowed.some(a => {
+      const b = a.replace(/^@/, '')
+      return email === b || (!b.includes('@') && email.endsWith('@' + b))
+    })
+  }
   return false
 }
 

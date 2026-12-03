@@ -311,6 +311,13 @@ describe('senderAllowed (DB whitelist)', () => {
     expect(await senderAllowed(env, 'attacker@example.com')).toBe(false)
     expect(await senderAllowed(env, '')).toBe(false)
   })
+
+  test('bare-domain rows match any local part', async () => {
+    await env.DB.prepare(`INSERT OR IGNORE INTO card_listing_senders (email) VALUES ('@testdomain.org')`).run()
+    expect(await senderAllowed(env, 'anyone@testdomain.org')).toBe(true)
+    expect(await senderAllowed(env, 'anyone@other.org')).toBe(false)
+    await env.DB.prepare(`DELETE FROM card_listing_senders WHERE email = '@testdomain.org'`).run()
+  })
 })
 
 describe('admin sender whitelist endpoints', () => {

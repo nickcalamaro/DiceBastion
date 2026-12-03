@@ -468,8 +468,10 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
     }
   })
 
-  // Admin: sender whitelist for the smart mailbox (never exposed publicly)
+  // Admin: sender whitelist for the smart mailbox (never exposed publicly).
+  // Rows may be full addresses or bare domains (@ optional).
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+  const DOMAIN_RE = /^@?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i
 
   app.get('/admin/cards/senders', requireAdmin, async (c) => {
     try {
@@ -486,8 +488,10 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
   app.post('/admin/cards/senders', requireAdmin, async (c) => {
     try {
       const body = await c.req.json().catch(() => ({}))
-      const email = String(body.email || '').trim().toLowerCase()
-      if (!EMAIL_RE.test(email) || email.length > 254) return c.json({ error: 'invalid_email' }, 400)
+      const email = String(body.email || '').trim().toLowerCase().replace(/^@/, '@')
+      if ((!EMAIL_RE.test(email) && !DOMAIN_RE.test(email)) || email.length > 254) {
+        return c.json({ error: 'invalid_email' }, 400)
+      }
       const adminUser = c.get('adminUser') || {}
       await c.env.DB.prepare(`
         INSERT INTO card_listing_senders (email, added_by) VALUES (?, ?)
