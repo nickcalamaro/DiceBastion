@@ -44,47 +44,54 @@ function responseWithHtml(html, status = 200, baseHeaders = null) {
   return new Response(html, { status, headers });
 }
 
-function buildSeoCrawlNav(products) {
+function buildSeoCrawlNav(products, cards) {
   const categories = new Set();
   for (const p of products) {
     categoryTags(p.category).forEach((c) => categories.add(c));
   }
 
+  const productHref = (p) =>
+    cards
+      ? `/cards/?product=${encodeURIComponent(p.slug)}`
+      : `/products/${encodeURIComponent(p.slug)}`;
+  const categoryHref = (c) =>
+    cards
+      ? `/cards/?category=${categorySlug(c)}`
+      : `/products/category/${categorySlug(c)}`;
+
   const categoryLinks = [...categories]
     .sort((a, b) => a.localeCompare(b))
-    .map(
-      (c) =>
-        `<a href="/products/category/${categorySlug(c)}">${escapeHtml(c)}</a>`
-    )
+    .map((c) => `<a href="${categoryHref(c)}">${escapeHtml(c)}</a>`)
     .join('\n          ');
 
   const productLinks = products
     .filter((p) => p.slug)
-    .map(
-      (p) =>
-        `<a href="/products/${encodeURIComponent(p.slug)}">${escapeHtml(p.name || p.slug)}</a>`
-    )
+    .map((p) => `<a href="${productHref(p)}">${escapeHtml(p.name || p.slug)}</a>`)
     .join('\n          ');
 
   if (!productLinks && !categoryLinks) return '';
 
+  const heading = cards ? 'Card sets' : 'Categories';
+  const listHeading = cards ? 'All Cards' : 'All Products';
+  const navLabel = cards ? 'Cards for sale' : 'Shop products';
+
   return `
-      <nav data-seo-product-links="1" aria-label="Shop products" style="padding:1.5rem 1rem;text-align:center;font-size:0.85rem;color:#888;border-top:1px solid rgba(128,128,128,0.2)">
+      <nav data-seo-product-links="1" aria-label="${navLabel}" style="padding:1.5rem 1rem;text-align:center;font-size:0.85rem;color:#888;border-top:1px solid rgba(128,128,128,0.2)">
         ${
           categoryLinks
-            ? `<p style="margin-bottom:0.5rem;font-weight:600;color:#aaa">Categories</p>
+            ? `<p style="margin-bottom:0.5rem;font-weight:600;color:#aaa">${heading}</p>
         <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.5rem 1.25rem;margin-bottom:1rem">${categoryLinks}</div>`
             : ''
         }
-        <p style="margin-bottom:0.5rem;font-weight:600;color:#aaa">All Products</p>
+        <p style="margin-bottom:0.5rem;font-weight:600;color:#aaa">${listHeading}</p>
         <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.5rem 1.25rem">
           ${productLinks}
         </div>
       </nav>`;
 }
 
-async function fetchActiveProducts() {
-  const res = await fetch(`${API_BASE}/products`, {
+async function fetchActiveProducts(cards) {
+  const res = await fetch(`${API_BASE}/products${cards ? '?cards=1' : ''}`, {
     headers: {
       Accept: 'application/json',
       'User-Agent': 'DiceBastion-shop-seo/1'
@@ -95,7 +102,7 @@ async function fetchActiveProducts() {
   return Array.isArray(data) ? data : [];
 }
 
-async function injectHomepageCrawlLinks(response) {
+async function injectHomepageCrawlLinks(response, cards) {
   const ct = response.headers.get('content-type') || '';
   if (!ct.includes('text/html')) return response;
 
@@ -105,8 +112,8 @@ async function injectHomepageCrawlLinks(response) {
   }
 
   try {
-    const products = await fetchActiveProducts();
-    const nav = buildSeoCrawlNav(products);
+    const products = await fetchActiveProducts(cards);
+    const nav = buildSeoCrawlNav(products, cards);
     if (nav) {
       html = html.includes('</body>')
         ? html.replace('</body>', `${nav}\n</body>`)
@@ -161,7 +168,11 @@ export async function onRequest(context) {
   }
 
   if (path === '/') {
-    return injectHomepageCrawlLinks(response);
+    return injectHomepageCrawlLinks(response, false);
+  }
+
+  if (path === '/cards') {
+    return injectHomepageCrawlLinks(response, true);
   }
 
   return response;

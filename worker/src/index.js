@@ -91,7 +91,12 @@ import { buildAccountsPack, buildAccountsSummaryPdf } from './accounts-pack.js'
 import { cleanSummaryNote } from './accounts-summary.js'
 import { registerInvoiceImportRoutes } from './invoice-import.js'
 import { registerAdminImageProxyRoute } from './admin-image-proxy.js'
-import { registerCardListingRoutes } from './card-listings.js'
+import {
+  registerCardListingRoutes,
+  ensureCardProductSchema,
+  isCardProductRow,
+  syncProductToListing
+} from './card-listings.js'
 
 // Replace generic cors with strict configurable CORS + debug logging
 const app = new Hono()
@@ -388,15 +393,16 @@ function getShopCategoryUrls(categoryValue) {
 }
 
 const PRODUCT_CATEGORY_META_CACHE_TTL_MS = 30 * 1000
+const CATEGORY_META_CACHE_EMPTY = () => ({ expiresAt: 0, value: null })
 let productCategoryMetaCache = {
-  expiresAt: 0,
-  value: null
+  shop: CATEGORY_META_CACHE_EMPTY(),
+  cards: CATEGORY_META_CACHE_EMPTY()
 }
 
 function invalidateProductCategoryMetaCache() {
   productCategoryMetaCache = {
-    expiresAt: 0,
-    value: null
+    shop: CATEGORY_META_CACHE_EMPTY(),
+    cards: CATEGORY_META_CACHE_EMPTY()
   }
 }
 
@@ -638,6 +644,49 @@ function isDrinksCategoryName(categoryName) {
 
 function isDrinksProduct(product) {
   return productBelongsToCategory(product, 'Drinks')
+}
+
+/**
+ * Attach card_listings metadata (foil, rarity, condition, language, set,
+ * ask price) to products rows that are cards. Used by the cards shop page
+ * (/api/products?cards=1 and /api/products/:id) so cards render with their
+ * badges just like the old /cards/for-sale catalogue did.
+ */
+async function attachCardMeta(db, rows) {
+  const list = rows || []
+  const cardRows = list.filter((r) => r && r.card_listing_id != null)
+  if (!cardRows.length) return list
+  const ids = [...new Set(cardRows.map((r) => Number(r.card_listing_id)))]
+  const { results: listings } = await db.prepare(
+    `SELECT id, foil, rarity, condition, language, set_code, set_name, collector_number, ask_price_pence, notes
+     FROM card_listings WHERE id IN (${ids.map(() => '?').join(',')})`
+  ).bind(...ids).all()
+  const byId = new Map((listings || []).map((l) => [Number(l.id), l]))
+  return list.map((r) => {
+    if (!r || r.card_listing_id == null) return r
+    const l = byId.get(Number(r.card_listing_id))
+    if (!l) return { ...r, is_card: 1 }
+    return {
+      ...r,
+      is_card: 1,
+      foil: !!l.foil,
+      rarity: l.rarity,
+      condition: l.condition,
+      language: l.language,
+      set_code: l.set_code,
+      set_name: l.set_name,
+      collector_number: l.collector_number,
+      ask_price_pence: l.ask_price_pence,
+      card_notes: l.notes,
+      price_on_request: !(Number(r.price) > 0)
+    }
+  })
+}
+
+/** Price-on-request cards (no ask price) cannot be bought online, only via POS. */
+function rejectPriceOnRequestCard(product) {
+  if (isCardProductRow(product) && !(Number(product.price) > 0)) return true
+  return false
 }
 
 /** Bar walk-ins from /drinks. Shop checkout sets sale_channel; these rows leave it empty. */
@@ -9585,9 +9634,11 @@ function formatProductSitemapLastMod(updatedAt) {
 // ---------- Product Sitemap ----------
 app.get('/products/sitemap.xml', async c => {
   try {
+    await ensureCardProductSchema(c.env.DB)
     const { results } = await c.env.DB.prepare(`
       SELECT slug, updated_at, category, stock_quantity FROM products
       WHERE is_active = 1
+        AND IFNULL(is_card, 0) = 0
         AND slug IS NOT NULL AND TRIM(slug) != ''
       ORDER BY updated_at DESC
     `).all()
@@ -9651,11 +9702,13 @@ app.get('/products/sitemap.xml', async c => {
 app.get('/products/sitemap-images.xml', async c => {
   try {
     await ensureProductImportSchema(c.env.DB)
+    await ensureCardProductSchema(c.env.DB)
     const shop = 'https://shop.dicebastion.com'
     const { results } = await c.env.DB.prepare(`
       SELECT slug, name, image_url, gallery_urls, summary, description, full_description, category
       FROM products
       WHERE is_active = 1
+        AND IFNULL(is_card, 0) = 0
         AND slug IS NOT NULL AND TRIM(slug) != ''
       ORDER BY name ASC
     `).all()
@@ -9769,10 +9822,11 @@ app.get('/products/category/:name', async c => {
       return Response.redirect('https://dicebastion.com/drinks/', 302)
     }
 
+    await ensureCardProductSchema(c.env.DB)
     const [{ results: activeProducts }, categoryList] = await Promise.all([
       c.env.DB.prepare(`
         SELECT id, name, slug, summary, description, full_description, price, currency, stock_quantity, image_url, category, release_date
-        FROM products WHERE is_active = 1
+        FROM products WHERE is_active = 1 AND IFNULL(is_card, 0) = 0
         ORDER BY CASE WHEN COALESCE(stock_quantity, 0) > 0 THEN 0 ELSE 1 END,
                  name COLLATE NOCASE ASC
       `).all(),
@@ -9828,8 +9882,9 @@ app.get('/products/:slug', async (c, next) => {
     // Pure numeric IDs are handled by the JSON API route below
     if (!slug || slug === 'category' || slug.includes('.') || /^\d+$/.test(slug)) return next()
 
+    await ensureCardProductSchema(c.env.DB)
     const product = await c.env.DB.prepare(
-      'SELECT * FROM products WHERE slug = ? AND is_active = 1'
+      'SELECT * FROM products WHERE slug = ? AND is_active = 1 AND IFNULL(is_card, 0) = 0'
     ).bind(slug).first()
     if (!product || isDrinksProduct(product)) {
       return Response.redirect('https://shop.dicebastion.com/', 302)
@@ -9902,18 +9957,26 @@ function sortCatalogueProducts(rows) {
   })
 }
 
-// Get all active products (public), optionally filtered by category
+// Get all active products (public), optionally filtered by category.
+// Default is the regular shop catalogue: card products (is_card = 1) and
+// drinks are excluded. ?cards=1 returns only card products, with their
+// card_listings metadata attached, for the /cards/ page.
 app.get('/products', async (c) => {
   try {
+    await ensureCardProductSchema(c.env.DB)
+    const cards = c.req.query('cards') === '1'
     const category = c.req.query('category')
-    let sql = `SELECT id, name, slug, description, summary, full_description, price, currency, stock_quantity, image_url, category, is_active, release_date
-      FROM products WHERE is_active = 1`
+    let sql = `SELECT id, name, slug, description, summary, full_description, price, currency, stock_quantity, image_url, category, is_active, release_date, is_card, card_listing_id
+      FROM products WHERE is_active = 1 AND IFNULL(is_card, 0) = ?`
     sql += ` ORDER BY CASE WHEN COALESCE(stock_quantity, 0) > 0 THEN 0 ELSE 1 END, name COLLATE NOCASE ASC`
-    const products = await c.env.DB.prepare(sql).all()
+    const products = await c.env.DB.prepare(sql).bind(cards ? 1 : 0).all()
     let rows = products.results || []
+    if (cards) {
+      rows = await attachCardMeta(c.env.DB, rows)
+    }
     if (category) {
       rows = rows.filter((p) => productBelongsToCategory(p, category))
-    } else {
+    } else if (!cards) {
       // Default catalogue is the online shop — exclude drinks (sold via /drinks only)
       rows = rows.filter((p) => !isDrinksProduct(p))
     }
@@ -10103,15 +10166,18 @@ function collectProductCategoryNames(productRows) {
   return counts
 }
 
-async function listProductCategoryMeta(db) {
-  if (productCategoryMetaCache.value && productCategoryMetaCache.expiresAt > Date.now()) {
-    return productCategoryMetaCache.value
+async function listProductCategoryMeta(db, { cards = false } = {}) {
+  const cacheKey = cards ? 'cards' : 'shop'
+  const cached = productCategoryMetaCache[cacheKey]
+  if (cached?.value && cached.expiresAt > Date.now()) {
+    return cached.value
   }
   await ensureProductCategoriesSchema(db)
+  await ensureCardProductSchema(db)
   const products = await db.prepare(`
     SELECT category FROM products
-    WHERE is_active = 1
-  `).all()
+    WHERE is_active = 1 AND IFNULL(is_card, 0) = ?
+  `).bind(cards ? 1 : 0).all()
   const counts = collectProductCategoryNames(products.results || [])
   const metaRows = await db.prepare(`
     SELECT id, name, featured, sort_order, keywords, seo_title, seo_description, seo_image, intro, created_at, updated_at
@@ -10153,20 +10219,22 @@ async function listProductCategoryMeta(db) {
     return a.name.localeCompare(b.name)
   })
 
-  productCategoryMetaCache = {
+  productCategoryMetaCache[cacheKey] = {
     expiresAt: Date.now() + PRODUCT_CATEGORY_META_CACHE_TTL_MS,
     value: categories
   }
   return categories
 }
 
-// Public category metadata for shop chips + keyword search
+// Public category metadata for shop chips + keyword search.
+// ?cards=1 returns the categories used by card products (for the /cards/ page).
 app.get('/product-categories', async (c) => {
   try {
-    const categories = await listProductCategoryMeta(c.env.DB)
+    const cards = c.req.query('cards') === '1'
+    const categories = await listProductCategoryMeta(c.env.DB, { cards })
     return c.json({
       categories: categories
-        .filter((row) => !isDrinksCategoryName(row.name))
+        .filter((row) => cards || !isDrinksCategoryName(row.name))
         .map(({ name, featured, sort_order, keywords, product_count, seo_title, seo_description, seo_image, intro }) => ({
         name,
         featured,
@@ -10287,6 +10355,7 @@ async function readShopFeaturedCards(db) {
 app.get('/shop-featured', async (c) => {
   try {
     const shopOrigin = SHOP_ORIGIN_DEFAULT
+    await ensureCardProductSchema(c.env.DB)
     const rows = await readShopFeaturedCards(c.env.DB)
     const meta = await listProductCategoryMeta(c.env.DB)
     const metaByKey = new Map(meta.map((m) => [categoryMatchKey(m.name), m]))
@@ -10300,19 +10369,21 @@ app.get('/shop-featured', async (c) => {
         const pid = parseInt(row.ref, 10)
         if (!Number.isFinite(pid) || pid <= 0) continue
         const product = await c.env.DB.prepare(
-          'SELECT id, name, slug, image_url, is_active FROM products WHERE id = ?'
+          'SELECT id, name, slug, image_url, is_active, is_card FROM products WHERE id = ?'
         ).bind(pid).first()
         if (!product || Number(product.is_active) !== 1) continue
         const slug = String(product.slug || '').trim()
         if (!slug) continue
+        const isCard = Number(product.is_card) === 1
         cards.push({
           slot,
           kind: 'product',
           product_id: product.id,
           slug,
+          is_card: isCard,
           name: customName || String(product.name || ''),
           image_url: customImage || ensureAbsoluteImageUrl(product.image_url, shopOrigin),
-          href: '/products/' + encodeURIComponent(slug)
+          href: (isCard ? '/cards/?product=' : '/products/') + encodeURIComponent(slug)
         })
       } else if (kind === 'category') {
         const name = normalizeCategoryLabel(row.ref)
@@ -10323,7 +10394,7 @@ app.get('/shop-featured', async (c) => {
         let image = customImage || ensureAbsoluteImageUrl(catMeta.seo_image, shopOrigin)
         if (!image) {
           const products = await c.env.DB.prepare(
-            'SELECT id, name, slug, image_url, stock_quantity, category FROM products WHERE is_active = 1'
+            'SELECT id, name, slug, image_url, stock_quantity, category FROM products WHERE is_active = 1 AND IFNULL(is_card, 0) = 0'
           ).all()
           const inCategory = (products.results || []).filter((p) => productBelongsToCategory(p, displayName))
           const ordered = sortCatalogueProducts(inCategory)
@@ -10417,22 +10488,25 @@ app.put('/admin/shop-featured', requireAdmin, async (c) => {
 app.get('/products/:id', async (c) => {
   try {
     const id = c.req.param('id')
-    
-    // Try to find by ID first, then by slug
+    await ensureCardProductSchema(c.env.DB)
+
+    // Try to find by ID first, then by slug. Card products are included here:
+    // this is the detail API behind the /cards/ page modal.
     let product
     if (/^\d+$/.test(id)) {
       product = await c.env.DB.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').bind(id).first()
     }
-    
+
     if (!product) {
       product = await c.env.DB.prepare('SELECT * FROM products WHERE slug = ? AND is_active = 1').bind(id).first()
     }
-    
+
     if (!product) {
       return c.json({ error: 'product_not_found' }, 404)
     }
-    
-    return c.json(withNormalizedProductCategory(product))
+
+    const [withMeta] = await attachCardMeta(c.env.DB, [product])
+    return c.json(withNormalizedProductCategory(withMeta))
   } catch (e) {
     console.error('Get product error:', e)
     return c.json({ error: 'internal_error' }, 500)
@@ -10705,9 +10779,10 @@ function uniqueConstraintError(e) {
 app.get('/admin/products', requireAdmin, async (c) => {
   try {
     await ensureProductImportSchema(c.env.DB)
+    await ensureCardProductSchema(c.env.DB)
     await ensureLedgerSchema(c.env.DB)
     const products = await c.env.DB.prepare(`
-      SELECT p.id, p.name, p.slug, p.description, p.summary, p.full_description, p.price, p.currency, p.stock_quantity, p.image_url, p.gallery_urls, p.category, p.is_active, p.release_date, p.created_at, p.ean, p.catalog_status, p.import_batch_id,
+      SELECT p.id, p.name, p.slug, p.description, p.summary, p.full_description, p.price, p.currency, p.stock_quantity, p.image_url, p.gallery_urls, p.category, p.is_active, p.release_date, p.created_at, p.ean, p.catalog_status, p.import_batch_id, p.is_card, p.card_listing_id,
              IFNULL(p.cost_tracked, 0) AS cost_tracked,
              COALESCE(lots.stock_value_pence, 0) AS stock_value_pence
       FROM products p
@@ -10966,6 +11041,11 @@ app.put('/admin/products/:id', requireAdmin, async (c) => {
       UPDATE products SET ${updates.join(', ')} WHERE id = ?
     `).bind(...binds).run()
 
+    // Card products mirror their card_listings row — push the edit back so the
+    // Cards tab and the /cards/ page stay in sync (price edits lock the ask price).
+    await syncProductToListing(c.env.DB, Number(id), { name, price, stock_quantity, is_active })
+      .catch((e) => console.error('[admin/products] card listing sync-back failed:', e))
+
     if (cleanupImages) {
       await deleteUnusedProductImages(
         c.env,
@@ -11015,6 +11095,10 @@ app.delete('/admin/products/:id', requireAdmin, async (c) => {
     await c.env.DB.prepare('UPDATE products SET is_active = 0, updated_at = ? WHERE id = ?')
       .bind(toIso(new Date()), id)
       .run()
+
+    // Deleting a card product also deactivates its card listing.
+    await syncProductToListing(c.env.DB, Number(id), { is_active: false })
+      .catch((e) => console.error('[admin/products] card listing sync-back failed:', e))
 
     if (product?.slug) {
       const productUrl = getShopProductUrl(product.slug)
@@ -13116,10 +13200,12 @@ async function processSeoFreshness(env) {
     const shopBudget = Math.max(0, 200 - eventBatch.length)
     let products = []
     if (shopBudget > 0) {
+      await ensureCardProductSchema(env.DB)
       const since = dayOfWeek === 0 ? null : "AND updated_at >= datetime('now', '-48 hours')"
       const { results } = await env.DB.prepare(`
         SELECT slug, category FROM products
-        WHERE is_active = 1 AND slug IS NOT NULL AND TRIM(slug) != ''
+        WHERE is_active = 1 AND IFNULL(is_card, 0) = 0
+          AND slug IS NOT NULL AND TRIM(slug) != ''
           ${since || ''}
         ORDER BY updated_at DESC
       `).all()
@@ -13136,6 +13222,7 @@ async function processSeoFreshness(env) {
       const { results } = await env.DB.prepare(`
         SELECT category FROM products
         WHERE is_active = 1
+          AND IFNULL(is_card, 0) = 0
           AND COALESCE(show_in_shop, 1) = 1
           ${since || ''}
         ORDER BY updated_at DESC
@@ -15786,9 +15873,12 @@ app.post('/shop/promo/quote', async c => {
       if (!(productId > 0)) return c.json({ error: 'invalid_item' }, 400)
 
       const product = await c.env.DB.prepare(
-        'SELECT id, name, price, currency, stock_quantity, category FROM products WHERE id = ? AND is_active = 1'
+        'SELECT id, name, price, currency, stock_quantity, category, is_card, card_listing_id FROM products WHERE id = ? AND is_active = 1'
       ).bind(productId).first()
       if (!product) return c.json({ error: `product_not_found: ${productId}` }, 400)
+      if (rejectPriceOnRequestCard(product)) {
+        return c.json({ error: `price_on_request: ${product.name}`, message: `${product.name} has no online price — ask in store.` }, 400)
+      }
       const stockQty = Number(product.stock_quantity || 0)
       if (stockQty < quantity) {
         return c.json({ error: `insufficient_stock: ${product.name}` }, 400)
@@ -15906,9 +15996,12 @@ app.post('/shop/checkout', async c => {
       if (!(productId > 0)) return c.json({ error: 'invalid_item' }, 400)
 
       const product = await c.env.DB.prepare(
-        'SELECT id, name, price, currency, stock_quantity, category FROM products WHERE id = ? AND is_active = 1'
+        'SELECT id, name, price, currency, stock_quantity, category, is_card, card_listing_id FROM products WHERE id = ? AND is_active = 1'
       ).bind(productId).first()
       if (!product) return c.json({ error: `product_not_found: ${productId}` }, 400)
+      if (rejectPriceOnRequestCard(product)) {
+        return c.json({ error: `price_on_request: ${product.name}`, message: `${product.name} has no online price — ask in store.` }, 400)
+      }
       const stockQty = Number(product.stock_quantity || 0)
       if (stockQty < quantity) {
         return c.json({ error: `insufficient_stock: ${product.name}` }, 400)
@@ -16638,11 +16731,12 @@ export default {
 
       // Everything else → pass to Cloudflare Pages origin, inject crawlable links
       try {
+        await ensureCardProductSchema(env.DB)
         const [originRes, { results: activeProducts }] = await Promise.all([
           fetch(request),
           env.DB.prepare(`
             SELECT slug, name, category FROM products
-            WHERE is_active = 1 AND slug IS NOT NULL
+            WHERE is_active = 1 AND IFNULL(is_card, 0) = 0 AND slug IS NOT NULL
             ORDER BY name ASC
           `).all()
         ])

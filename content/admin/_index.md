@@ -15,7 +15,7 @@ showDate: false
 <script src="/js/shopCategoryAdmin.js?v=20260817b"></script>
 <script src="/js/shopProductAdmin.js?v=20261002a"></script>
 <script src="/js/shopFeaturedAdmin.js?v=20261125a"></script>
-<script src="/js/shopPosAdmin.js?v=20261201a"></script>
+<script src="/js/shopPosAdmin.js?v=20261204a"></script>
 <script src="/js/eventPosAdmin.js?v=20261109a"></script>
 <script src="/js/shopFinanceAdmin.js?v=20261201c"></script>
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
@@ -70,6 +70,8 @@ showDate: false
 .dark .admin-tab-btn:hover { color: rgb(var(--color-neutral-200)); }
 .admin-tab-btn.active { border-bottom-color: rgb(var(--color-primary-600)); color: rgb(var(--color-primary-600)); }
 .dark .admin-tab-btn.active { border-bottom-color: rgb(var(--color-primary-400)); color: rgb(var(--color-primary-400)); }
+.pos-mode-btn.active { background: rgb(var(--color-primary-600)); border-color: rgb(var(--color-primary-600)); color: #fff; }
+.dark .pos-mode-btn.active { background: rgb(var(--color-primary-500)); border-color: rgb(var(--color-primary-500)); color: #fff; }
 .card-drop-zone { border: 2px dashed rgb(var(--color-neutral-300)); border-radius: 8px; padding: 2rem; text-align: center; cursor: pointer; color: rgb(var(--color-neutral-600)); transition: border-color 0.2s, background-color 0.2s; }
 .dark .card-drop-zone { border-color: rgb(var(--color-neutral-600)); }
 .card-drop-zone:hover, .card-drop-zone.card-drop-active { border-color: rgb(var(--color-primary-600)); background: rgba(var(--color-primary-50), 0.5); }
@@ -1104,6 +1106,13 @@ These codes apply at <strong>shop.dicebastion.com</strong> checkout. Rules live 
 <div id="orders-tab" class="tab-content" style="display: none;">
 <h2 id="admin-section-orders" class="admin-section-heading">Record in-person sale <a href="#orders" class="admin-permalink" aria-label="Link to orders">#</a></h2>
 <p class="admin-text-muted admin-mb-1">Cash, bank transfer, or pay later sales for the shop. Adjust the unit price for discounts. Stock is reduced when the sale is saved. Pay later needs a customer name and stays out of the shop accounts until the order is marked delivered.</p>
+<div class="admin-flex admin-mb-2" style="align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+  <div class="admin-flex" style="gap: 0.5rem;">
+    <button type="button" class="btn btn-secondary pos-mode-btn active" data-pos-mode="products">Products</button>
+    <button type="button" class="btn btn-secondary pos-mode-btn" data-pos-mode="cards">Cards</button>
+  </div>
+  <input type="search" id="pos-card-search" class="form-input" placeholder="Search cards by name, set, or collector number" autocomplete="off" style="display: none; max-width: 24rem;">
+</div>
 <div class="admin-mb-2" style="padding: 1rem; border: 1px solid rgb(var(--color-neutral-200)); border-radius: 8px;">
 <div class="admin-grid-2 admin-mb-1">
 <div>

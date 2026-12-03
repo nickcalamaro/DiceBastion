@@ -121,10 +121,19 @@ CREATE TABLE products (
         updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       , summary TEXT, full_description TEXT, release_date TEXT, import_batch_id INTEGER, ean TEXT, catalog_status TEXT DEFAULT 'listed'
       , cost_tracked INTEGER DEFAULT 0
-      , gallery_urls TEXT);
+      , gallery_urls TEXT
+      , is_card INTEGER NOT NULL DEFAULT 0, card_listing_id INTEGER);  -- migration 0030
 -- catalog_status: 'listed' (in the shop when is_active = 1) | 'archived' (hidden after CSV import cleanup, kept for EAN restore).
 -- cost_tracked: 1 once the product has a stock batch (stock_lots); stock then changes only via Receive stock / Write off / sales.
 -- gallery_urls: JSON array of extra image URLs for the product page carousel. image_url remains the main image.
+-- is_card / card_listing_id: 1 + card_listings.id for trading-card singles (migration 0030). Card products are
+--   ordinary products (cart, checkout, POS, stock, accounts) but are excluded from the regular shop catalogue,
+--   sitemaps and /products/:slug pages; they are listed on shop.dicebastion.com/cards/ via /api/products?cards=1.
+--   card_listings is the source of truth; imports and admin edits sync the linked products row
+--   (slug "card-<listing id>", price = ask_price_pence or 0 = price on request, stock = quantity,
+--   category = "Trading Cards, <set name>"). Card products are cost_tracked via one stock_lots
+--   batch per listing (notes "card_listing:<id>", unit cost = purchase price in GBP pence), so
+--   card sales are recognised in the shop accounts with COGS.
 
 -- Shop and events accounts (migration 0014). Amounts in pence; dates YYYY-MM-DD.
 CREATE TABLE supplier_bills (
@@ -605,13 +614,19 @@ CREATE TABLE buyback_case_items (
 
 ### Cards for sale (admin CSV imports)
 
-Migration: `worker/migrations/0027_card_listings.sql`.
+Migrations: `worker/migrations/0027_card_listings.sql`,
+`worker/migrations/0030_cards_as_products.sql`.
 
 Listings imported from ManaBox CSV exports via the admin dashboard Cards tab
-(drag-and-drop, `POST /api/admin/cards/import`). Public catalogue:
-`GET /api/cards/for-sale` (rendered on `shop.dicebastion.com/cards/`). Imports
+(drag-and-drop, `POST /api/admin/cards/import`). Each listing is synced into a
+`products` row (`is_card = 1`, `card_listing_id`, slug `card-<listing id>`), so
+cards sell through the normal cart/checkout/POS/stock/accounts flows and appear
+on `shop.dicebastion.com/cards/` via `GET /api/products?cards=1` (the /cards/
+page uses the same catalogue UI as the shop). The legacy
+`GET /api/cards/for-sale` catalogue is kept for compatibility. Imports
 upsert by `dedupe_key` (ManaBox ID, else Scryfall ID + foil + condition +
 language); a manually edited price (`ask_price_locked = 1`) survives re-imports.
+`POST /api/admin/cards/sync-products` re-syncs every listing to its product row.
 
 ```sql
 CREATE TABLE card_listings (

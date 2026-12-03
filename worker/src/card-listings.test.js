@@ -63,6 +63,38 @@ async function setup() {
       released_at TEXT, image_url TEXT
     )
   `).run()
+  // The listing->product sync keeps a FIFO cost lot; the ledger schema helper
+  // skips creation once its module flag is set, so tests create the tables here.
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS stock_lots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL,
+      received_date TEXT NOT NULL,
+      supplier TEXT,
+      quantity_received INTEGER NOT NULL,
+      quantity_remaining INTEGER NOT NULL,
+      unit_cost_pence INTEGER NOT NULL,
+      supplier_bill_id INTEGER,
+      notes TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      unit_foreign_minor INTEGER
+    )
+  `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL,
+      lot_id INTEGER,
+      order_id INTEGER,
+      order_item_id INTEGER,
+      movement_type TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      unit_cost_pence INTEGER NOT NULL DEFAULT 0,
+      occurred_at TEXT NOT NULL,
+      reason TEXT,
+      tag TEXT
+    )
+  `).run()
   await env.DB.prepare(`
     INSERT OR REPLACE INTO mtg_printings (scryfall_id, oracle_id, name, name_key, set_code, image_url)
     VALUES ('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b', 'o1', 'Waste Not', 'waste not', 'WOT', 'https://cards.example/waste-not.png')

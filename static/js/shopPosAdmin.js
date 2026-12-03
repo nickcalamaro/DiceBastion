@@ -5,6 +5,10 @@
   let productsCache = [];
   let lines = [];
   let lineSeq = 1;
+  // Orders-tab sale form: "products" lists regular shop products, "cards" lists
+  // only card products (is_card) with a search box to narrow the long card list.
+  let posMode = 'products';
+  let cardSearchTerm = '';
 
   function escapeHtml(s) {
     if (s == null) return '';
@@ -50,15 +54,31 @@
     return channel || '—';
   }
 
+  function isCard(p) {
+    return Number(p.is_card) === 1 || p.card_listing_id != null;
+  }
+
   function listedProducts() {
     return productsCache.filter(function (p) {
-      return Number(p.is_active) === 1 && (p.catalog_status || 'listed') !== 'archived';
+      if (Number(p.is_active) !== 1 || (p.catalog_status || 'listed') === 'archived') return false;
+      return posMode === 'cards' ? isCard(p) : !isCard(p);
+    });
+  }
+
+  function visibleProducts() {
+    const list = listedProducts();
+    const term = cardSearchTerm.trim().toLowerCase();
+    if (posMode !== 'cards' || !term) return list;
+    return list.filter(function (p) {
+      return [p.name, p.slug, p.category, p.summary, p.description].some(function (v) {
+        return String(v || '').toLowerCase().includes(term);
+      });
     });
   }
 
   function renderProductOptions(selectedId) {
-    const opts = ['<option value="">Select product…</option>'];
-    listedProducts().forEach(function (p) {
+    const opts = ['<option value="">Select ' + (posMode === 'cards' ? 'card' : 'product') + '…</option>'];
+    visibleProducts().forEach(function (p) {
       const stock = Number(p.stock_quantity) || 0;
       const sel = Number(selectedId) === Number(p.id) ? ' selected' : '';
       opts.push(
@@ -545,8 +565,34 @@
     }
   }
 
+  function bindPosModeTabs() {
+    const buttons = document.querySelectorAll('.pos-mode-btn');
+    buttons.forEach(function (btn) {
+      if (btn._posModeBound) return;
+      btn._posModeBound = true;
+      btn.addEventListener('click', function () {
+        posMode = btn.getAttribute('data-pos-mode') === 'cards' ? 'cards' : 'products';
+        buttons.forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+        const search = document.getElementById('pos-card-search');
+        if (search) search.style.display = posMode === 'cards' ? '' : 'none';
+        renderLines();
+      });
+    });
+    const search = document.getElementById('pos-card-search');
+    if (search && !search._posSearchBound) {
+      search._posSearchBound = true;
+      search.addEventListener('input', function () {
+        cardSearchTerm = search.value || '';
+        renderLines();
+      });
+    }
+  }
+
   async function init(apiBase, sessionToken) {
     bindLineEvents();
+    bindPosModeTabs();
     const addBtn = document.getElementById('pos-add-line-btn');
     const submitBtn = document.getElementById('pos-submit-btn');
     const showDelivered = document.getElementById('orders-show-delivered');

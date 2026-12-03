@@ -23,10 +23,15 @@ import {
   parseBuybackPounds,
   DEFAULT_POUNDS_PER_EURO
 } from './buyback-admin.js'
+import { BUYBACK_CONDITIONS } from './buyback-cards.js'
+import { ensureLedgerSchema, consumeFifo } from './shop-ledger.js'
 
 export const LISTINGS_MAX_ROWS = 400
 export const LISTINGS_MAX_CHARS = 1_000_000
 const LISTINGS_MAX_ASK_PENCE = 10_000_000 // £100k ceiling for a single card
+
+const CONDITION_LABELS = new Map(BUYBACK_CONDITIONS.map(c => [c.code, c.label]))
+export const CARD_CATEGORY = 'Trading Cards'
 
 /**
  * Parse a ManaBox collection export into listing lines.
@@ -122,6 +127,268 @@ export function defaultAskPricePence(line, env) {
   return Math.min(pence, LISTINGS_MAX_ASK_PENCE)
 }
 
+// ---------- Cards as products ----------
+// Every card_listings row has a linked products row (is_card = 1,
+// card_listing_id = card_listings.id, slug "card-<listing id>"). The public
+// shop excludes is_card rows; /api/products?cards=1 returns only cards. The
+// cart, checkout, payment, POS sale, stock and accounts flows all work off
+// products, so syncing the listing into a product row is what makes cards
+// sellable like any other product.
+
+export async function ensureCardProductSchema(db) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      slug TEXT UNIQUE NOT NULL,
+      description TEXT,
+      price INTEGER NOT NULL,
+      currency TEXT DEFAULT 'GBP',
+      stock_quantity INTEGER DEFAULT 0,
+      image_url TEXT,
+      category TEXT,
+      is_active INTEGER DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      summary TEXT, full_description TEXT, release_date TEXT, import_batch_id INTEGER,
+      ean TEXT, catalog_status TEXT DEFAULT 'listed', cost_tracked INTEGER DEFAULT 0,
+      gallery_urls TEXT
+    )
+  `).run()
+  for (const sql of [
+    'ALTER TABLE products ADD COLUMN is_card INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE products ADD COLUMN card_listing_id INTEGER'
+  ]) {
+    try {
+      await db.prepare(sql).run()
+    } catch (_) {
+      // Column already exists
+    }
+  }
+  try {
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_products_is_card ON products (is_card)').run()
+  } catch (_) { /* ignore */ }
+  try {
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_products_card_listing_id ON products (card_listing_id)').run()
+  } catch (_) { /* ignore */ }
+}
+
+export function isCardProductRow(row) {
+  return Number(row?.is_card) === 1 || row?.card_listing_id != null
+}
+
+export function cardSlugForListing(listing) {
+  return `card-${Number(listing.id)}`
+}
+
+function shortHash(str) {
+  let h = 0
+  const s = String(str || '')
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+  return Math.abs(h).toString(36)
+}
+
+/** Shop-facing fields derived from a card_listings row. */
+export function cardProductFields(listing) {
+  const setName = String(listing.set_name || '').trim()
+  const collector = String(listing.collector_number || '').trim()
+  const rarity = String(listing.rarity || '').trim()
+  const summaryParts = []
+  if (setName) summaryParts.push(setName)
+  if (collector) summaryParts.push(`#${collector}`)
+  if (rarity) summaryParts.push(rarity)
+  if (Number(listing.foil)) summaryParts.push('Foil')
+
+  const conditionCode = String(listing.condition || '').toUpperCase()
+  const conditionLabel = CONDITION_LABELS.get(conditionCode) || conditionCode
+  const descParts = []
+  const head = [conditionLabel, String(listing.language || '').toUpperCase()].filter(Boolean).join(' · ')
+  if (head) descParts.push(head)
+  if (listing.notes) descParts.push(String(listing.notes))
+
+  const ask = Number(listing.ask_price_pence)
+  return {
+    name: String(listing.name || '').slice(0, 180),
+    price: Number.isInteger(ask) && ask > 0 ? ask : 0, // 0 = price on request (POS-only)
+    currency: 'GBP',
+    stock_quantity: Math.max(0, Math.min(250, Math.trunc(Number(listing.quantity) || 0))),
+    image_url: listing.image_url || null,
+    category: [CARD_CATEGORY, setName].filter(Boolean).join(', '),
+    summary: summaryParts.join(' · ').slice(0, 300) || null,
+    description: descParts.join('\n\n').slice(0, 2000) || null,
+    is_active: listing.is_active ? 1 : 0
+  }
+}
+
+/** Cost basis in pence GBP for a listing's purchase price (0 when unknown). */
+export function cardCostPence(listing, env) {
+  const major = Number(listing?.purchase_price_major)
+  if (!Number.isFinite(major) || major <= 0) return 0
+  const currency = String(listing?.purchase_currency || 'GBP').toUpperCase()
+  let fx = null
+  if (currency === 'GBP') fx = 1
+  else if (currency === 'EUR') fx = Number(env?.CARD_LISTINGS_GBP_PER_EUR) || DEFAULT_POUNDS_PER_EURO
+  if (fx == null) return 0
+  return Math.max(0, Math.round(major * fx * 100))
+}
+
+const cardLotNotes = (listingId) => `card_listing:${listingId}`
+
+/**
+ * Keep one FIFO cost batch per card listing in step with the listing quantity.
+ * Card products are cost_tracked, so every sale records a stock_movements row
+ * and the shop accounts recognise the revenue with cost of goods sold.
+ */
+async function syncCardStockLot(env, listing, productId) {
+  await ensureLedgerSchema(env.DB)
+  const db = env.DB
+  const qty = Math.max(0, Math.min(250, Math.trunc(Number(listing.quantity) || 0)))
+  const cost = cardCostPence(listing, env)
+  const lot = await db.prepare(
+    'SELECT id, quantity_received, quantity_remaining FROM stock_lots WHERE product_id = ? AND notes = ?'
+  ).bind(productId, cardLotNotes(listing.id)).first()
+  if (!lot) {
+    if (qty <= 0) return
+    await db.prepare(`
+      INSERT INTO stock_lots (product_id, received_date, supplier, quantity_received, quantity_remaining, unit_cost_pence, notes, created_at)
+      VALUES (?, date('now'), 'Card import', ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    `).bind(productId, qty, qty, cost, cardLotNotes(listing.id)).run()
+    return
+  }
+  // Keep the already-sold delta: re-importing a higher quantity tops the batch
+  // up instead of re-costing units that were already sold.
+  const sold = Math.max(0, Number(lot.quantity_received) - Number(lot.quantity_remaining))
+  const newRemaining = Math.max(0, qty - sold)
+  await db.prepare(`
+    UPDATE stock_lots
+    SET quantity_received = ?, quantity_remaining = ?,
+        unit_cost_pence = CASE WHEN ? > 0 THEN ? ELSE unit_cost_pence END
+    WHERE id = ?
+  `).bind(qty, newRemaining, cost, cost, lot.id).run()
+}
+
+/**
+ * Create or update the products row linked to a card_listings row.
+ * Returns the product id, or null when the sync failed.
+ */
+export async function syncListingToProduct(env, listing) {
+  if (!listing?.id) return null
+  const db = env.DB
+  await ensureCardProductSchema(db)
+  const fields = cardProductFields(listing)
+
+  const existing = await db.prepare(
+    'SELECT id FROM products WHERE card_listing_id = ?'
+  ).bind(listing.id).first()
+
+  let productId
+  if (existing) {
+    await db.prepare(`
+      UPDATE products SET
+        name = ?, price = ?, currency = ?, stock_quantity = ?, image_url = ?,
+        category = ?, summary = ?, description = ?, is_active = ?,
+        is_card = 1, card_listing_id = ?, cost_tracked = 1,
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id = ?
+    `).bind(
+      fields.name, fields.price, fields.currency, fields.stock_quantity, fields.image_url,
+      fields.category, fields.summary, fields.description, fields.is_active,
+      listing.id, existing.id
+    ).run()
+    productId = existing.id
+  } else {
+    let slug = cardSlugForListing(listing)
+    const slugTaken = await db.prepare('SELECT id, is_card FROM products WHERE slug = ?').bind(slug).first()
+    if (slugTaken && Number(slugTaken.is_card) !== 1) {
+      // Never steal a slug from a regular product; make the card slug unique instead.
+      slug = `card-${Number(listing.id)}-${shortHash(listing.dedupe_key)}`
+    }
+    const res = await db.prepare(`
+      INSERT INTO products (
+        name, slug, description, price, currency, stock_quantity, image_url, category,
+        summary, is_active, is_card, card_listing_id, catalog_status, cost_tracked,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'listed', 1,
+        strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    `).bind(
+      fields.name, slug, fields.description, fields.price, fields.currency,
+      fields.stock_quantity, fields.image_url, fields.category, fields.summary,
+      fields.is_active, listing.id
+    ).run()
+    productId = res.meta?.last_row_id || null
+  }
+  if (productId) await syncCardStockLot(env, listing, productId)
+  return productId
+}
+
+/**
+ * Push admin edits made on a card's products row back into card_listings
+ * (price locks the ask price, stock becomes quantity, active flag mirrors).
+ * Returns true when the product is a card product.
+ */
+export async function syncProductToListing(db, productId, fields = {}) {
+  const product = await db.prepare('SELECT card_listing_id FROM products WHERE id = ?').bind(productId).first()
+  if (!product || product.card_listing_id == null) return false
+  const sets = []
+  const binds = []
+  if (fields.name !== undefined) {
+    sets.push('name = ?')
+    binds.push(String(fields.name || '').slice(0, 180))
+  }
+  if (fields.price !== undefined) {
+    const pence = Math.max(0, Math.trunc(Number(fields.price) || 0))
+    sets.push('ask_price_pence = ?', 'ask_price_locked = 1')
+    binds.push(pence)
+  }
+  if (fields.stock_quantity !== undefined) {
+    sets.push('quantity = ?')
+    binds.push(Math.max(0, Math.min(250, Math.trunc(Number(fields.stock_quantity) || 0))))
+  }
+  if (fields.is_active !== undefined) {
+    sets.push('is_active = ?')
+    binds.push(fields.is_active ? 1 : 0)
+  }
+  if (!sets.length) return true
+  sets.push("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+  binds.push(product.card_listing_id)
+  await db.prepare(`UPDATE card_listings SET ${sets.join(', ')} WHERE id = ?`).bind(...binds).run()
+  return true
+}
+
+/** Archive the products row when a listing is deleted (keeps order history intact). */
+export async function archiveCardProduct(env, listingId) {
+  const db = env.DB
+  await ensureCardProductSchema(db)
+  const product = await db.prepare('SELECT id FROM products WHERE card_listing_id = ?').bind(listingId).first()
+  if (product) {
+    // Write off any remaining card stock so it leaves the balance sheet.
+    try {
+      await ensureLedgerSchema(db)
+      const lotRow = await db.prepare(
+        'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_lots WHERE product_id = ? AND notes = ?'
+      ).bind(product.id, cardLotNotes(listingId)).first()
+      const remaining = Number(lotRow?.q || 0)
+      if (remaining > 0) {
+        await consumeFifo(db, {
+          productId: product.id,
+          quantity: remaining,
+          movementType: 'write_off',
+          reason: 'card_listing_removed',
+          tag: 'other',
+          occurredAt: new Date().toISOString()
+        })
+      }
+    } catch (e) {
+      console.error('[cards] write-off of removed listing stock failed:', e)
+    }
+  }
+  await db.prepare(`
+    UPDATE products SET is_active = 0, catalog_status = 'archived',
+      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE card_listing_id = ?
+  `).bind(listingId).run()
+}
+
 async function imageForScryfallId(env, scryfallId) {
   if (!scryfallId) return null
   try {
@@ -181,6 +448,16 @@ export async function upsertListings(env, lines, { source = 'admin_import', impo
         ask, imageUrl, source, importId
       ).run()
       upserted++
+      // Product-row sync is best-effort here: a ledger hiccup must not fail the
+      // listing import itself (POST /admin/cards/sync-products can re-sync later).
+      try {
+        const listing = await env.DB.prepare(
+          'SELECT * FROM card_listings WHERE dedupe_key = ?'
+        ).bind(line.dedupe_key).first()
+        if (listing) await syncListingToProduct(env, listing)
+      } catch (syncErr) {
+        errors.push(`${line.name} (product sync): ${String(syncErr?.message || syncErr).slice(0, 120)}`)
+      }
     } catch (e) {
       skipped++
       errors.push(`${line.name}: ${String(e?.message || e).slice(0, 120)}`)
@@ -339,6 +616,12 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
       binds.push(id)
       await c.env.DB.prepare(`UPDATE card_listings SET ${sets.join(', ')} WHERE id = ?`).bind(...binds).run()
       const row = await c.env.DB.prepare('SELECT * FROM card_listings WHERE id = ?').bind(id).first()
+      if (row) {
+        // Best-effort: the listing edit stands even if the product sync fails
+        // (POST /admin/cards/sync-products re-syncs later).
+        await syncListingToProduct(c.env, row).catch((e) =>
+          console.error('[admin/cards/listings PATCH] product sync failed:', e))
+      }
       return c.json({ listing: row })
     } catch (e) {
       console.error('[admin/cards/listings PATCH]', e)
@@ -353,6 +636,7 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
       if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'bad_id' }, 400)
       const res = await c.env.DB.prepare('DELETE FROM card_listings WHERE id = ?').bind(id).run()
       if (!res.meta?.changes) return c.json({ error: 'not_found' }, 404)
+      await archiveCardProduct(c.env, id)
       return c.json({ ok: true })
     } catch (e) {
       console.error('[admin/cards/listings DELETE]', e)
@@ -422,6 +706,30 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
       return c.json({ imports: results || [] })
     } catch (e) {
       console.error('[admin/cards/imports]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  // Admin: (re)create/update the products rows linked to every listing.
+  // Needed once after deploying the cards-as-products migration; imports and
+  // listing edits keep the rows in sync afterwards.
+  app.post('/admin/cards/sync-products', requireAdmin, async (c) => {
+    try {
+      await ensureCardProductSchema(c.env.DB)
+      const { results } = await c.env.DB.prepare('SELECT * FROM card_listings').all()
+      let synced = 0
+      const errors = []
+      for (const row of results || []) {
+        try {
+          await syncListingToProduct(c.env, row)
+          synced++
+        } catch (e) {
+          errors.push(`${row.name}: ${String(e?.message || e).slice(0, 120)}`)
+        }
+      }
+      return c.json({ ok: true, listings: (results || []).length, synced, errors })
+    } catch (e) {
+      console.error('[admin/cards/sync-products]', e)
       return c.json({ error: 'internal_error' }, 500)
     }
   })
