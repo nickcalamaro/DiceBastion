@@ -21,6 +21,7 @@ showDate: false
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
 <script src="/js/shopPreInvoiceAdmin.js?v=20261127a"></script>
 <script src="/js/buybackAdmin.js?v=20261122c"></script>
+<script src="/js/cardListingsAdmin.js?v=20261203a"></script>
 <script src="/js/richTextEditor.js"></script>
 
 <!-- Cropper.js for image cropping -->
@@ -69,6 +70,10 @@ showDate: false
 .dark .admin-tab-btn:hover { color: rgb(var(--color-neutral-200)); }
 .admin-tab-btn.active { border-bottom-color: rgb(var(--color-primary-600)); color: rgb(var(--color-primary-600)); }
 .dark .admin-tab-btn.active { border-bottom-color: rgb(var(--color-primary-400)); color: rgb(var(--color-primary-400)); }
+.card-drop-zone { border: 2px dashed rgb(var(--color-neutral-300)); border-radius: 8px; padding: 2rem; text-align: center; cursor: pointer; color: rgb(var(--color-neutral-600)); transition: border-color 0.2s, background-color 0.2s; }
+.dark .card-drop-zone { border-color: rgb(var(--color-neutral-600)); }
+.card-drop-zone:hover, .card-drop-zone.card-drop-active { border-color: rgb(var(--color-primary-600)); background: rgba(var(--color-primary-50), 0.5); }
+.dark .card-drop-zone:hover, .dark .card-drop-zone.card-drop-active { border-color: rgb(var(--color-primary-400)); }
 
 .activity-type-filter-solo { cursor: pointer; }
 .activity-type-filter-solo:hover,
@@ -335,6 +340,7 @@ Logout
 <div class="admin-tab-bar">
 <button class="admin-tab-btn tab-btn active" data-tab="activity">Recent Activity</button>
 <button class="admin-tab-btn tab-btn" data-tab="products">Products</button>
+<button class="admin-tab-btn tab-btn" data-tab="cards">Cards</button>
 <button class="admin-tab-btn tab-btn" data-tab="shop-promos">Shop promo codes</button>
 <button class="admin-tab-btn tab-btn" data-tab="events">Events</button>
 <button class="admin-tab-btn tab-btn" data-tab="registrations">Registrations</button>
@@ -691,6 +697,42 @@ Show archived import products
 <p id="admin-product-count" class="admin-text-small"></p>
 <div id="products-list"></div>
 <div id="admin-product-pagination" class="admin-product-pagination"></div>
+</div>
+
+<!-- Cards for sale Tab -->
+<div id="cards-tab" class="tab-content" style="display: none;">
+<div class="card card-compact admin-mb-2">
+<h2 class="admin-section-heading admin-mt-0">Import cards from a ManaBox CSV</h2>
+<p class="admin-text-muted" style="margin: 0 0 1rem; font-size: 0.9375rem; max-width: 52rem;">
+Drag a ManaBox collection export (<code>.csv</code>) onto the box below (or click to browse).
+Required columns: <code>Name</code>, <code>Quantity</code>. Rows upsert by ManaBox ID (or Scryfall ID + foil + condition + language), so re-importing an updated export changes quantities and never unlists cards. Default ask price is the purchase price converted to GBP plus any markup; editing a price here locks it against future imports. Listed cards appear on <strong>shop.dicebastion.com/cards/</strong>. Limits: 1 MB and 400 rows per file.
+</p>
+<div id="card-csv-drop" class="card-drop-zone admin-mb-1">
+Drop a ManaBox CSV export here, or click to browse
+<input type="file" id="card-csv-file" accept=".csv,text/csv" style="display: none;">
+</div>
+<p id="card-csv-file-label" class="admin-text-small admin-mb-1">No file selected</p>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem; flex-wrap: wrap;">
+<button type="button" id="card-csv-import-btn" class="btn btn-primary">Import CSV</button>
+</div>
+<div id="card-csv-status" class="admin-mb-1" style="display: none; padding: 0.75rem 1rem; border-radius: 6px; font-size: 0.9375rem; white-space: pre-wrap;"></div>
+</div>
+
+<div class="card card-compact admin-mb-2">
+<h2 class="admin-section-heading admin-mt-0">Listed cards</h2>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem;">
+<button type="button" id="card-listings-refresh-btn" class="btn btn-secondary">Refresh</button>
+</div>
+<div id="card-listings-list"><p class="admin-text-muted">Loading…</p></div>
+</div>
+
+<div class="card card-compact admin-mb-2">
+<h2 class="admin-section-heading admin-mt-0">Import history</h2>
+<div class="admin-flex admin-mb-1" style="gap: 0.75rem;">
+<button type="button" id="card-imports-refresh-btn" class="btn btn-secondary">Refresh</button>
+</div>
+<div id="card-imports-list"><p class="admin-text-muted">Loading…</p></div>
+</div>
 </div>
 
 <!-- Shop promo codes (checkout on shop.dicebastion.com) -->
@@ -4113,6 +4155,7 @@ function switchAdminTab(tab, options = {}) {
   if (tab === 'bookings') loadBookingsAndCalendar();
   if (tab === 'memberships') loadMemberships();
   if (tab === 'orders') loadOrders();
+  if (tab === 'cards' && window.CardListingsAdmin) window.CardListingsAdmin.load();
   if (tab === 'trade-ins') {
     const tradeRoot = document.getElementById('buyback-admin-root');
     if (!window.BuybackAdmin) {

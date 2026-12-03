@@ -13,12 +13,8 @@ export default defineWorkersConfig({
         miniflare: {
           // Enable in-memory D1 database for testing
           d1Databases: ['DB'],
-          // Test-only bindings for the smart-mailbox webhook/email auth
+          // Test-only bindings for admin API auth
           bindings: {
-            CARDS_INBOUND_WEBHOOK_SECRET: 'whsec-test-secret',
-            CARDS_INBOUND_ALLOWED_SENDERS: 'jen@dicebastion.com',
-            CARDS_INBOUND_FORWARD_SECRET: 'fwd-test-secret',
-            MAILGUN_WEBHOOK_SIGNING_KEY: 'mg-test-key',
             ADMIN_KEY: 'test-admin-key'
           },
           // Mock the PAYMENTS service binding for tests

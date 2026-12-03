@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS card_listings (
   ask_price_locked INTEGER NOT NULL DEFAULT 0,
   image_url TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
-  source TEXT NOT NULL DEFAULT 'email_import',
+  source TEXT NOT NULL DEFAULT 'admin_import',
   import_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS card_listing_imports (
   sender TEXT,
   recipient TEXT,
   subject TEXT,
-  channel TEXT NOT NULL DEFAULT 'email',
+  channel TEXT NOT NULL DEFAULT 'admin',
   file_names TEXT,
   rows_seen INTEGER NOT NULL DEFAULT 0,
   rows_upserted INTEGER NOT NULL DEFAULT 0,

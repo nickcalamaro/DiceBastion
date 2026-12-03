@@ -603,16 +603,15 @@ CREATE TABLE buyback_case_items (
 );
 ```
 
-### Cards for sale (smart mailbox imports)
+### Cards for sale (admin CSV imports)
 
 Migration: `worker/migrations/0027_card_listings.sql`.
 
-Listings imported from ManaBox CSV exports, either emailed to the smart mailbox
-(`CARDS_INBOUND_ADDRESS`, handled by the Worker's `email()` handler) or uploaded
-via `POST /api/admin/cards/import`. Public catalogue: `GET /api/cards/for-sale`
-(rendered on `shop.dicebastion.com/cards/`). Imports upsert by `dedupe_key`
-(ManaBox ID, else Scryfall ID + foil + condition + language); a manually edited
-price (`ask_price_locked = 1`) survives re-imports.
+Listings imported from ManaBox CSV exports via the admin dashboard Cards tab
+(drag-and-drop, `POST /api/admin/cards/import`). Public catalogue:
+`GET /api/cards/for-sale` (rendered on `shop.dicebastion.com/cards/`). Imports
+upsert by `dedupe_key` (ManaBox ID, else Scryfall ID + foil + condition +
+language); a manually edited price (`ask_price_locked = 1`) survives re-imports.
 
 ```sql
 CREATE TABLE card_listings (
@@ -636,42 +635,24 @@ CREATE TABLE card_listings (
   ask_price_locked INTEGER NOT NULL DEFAULT 0,
   image_url TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
-  source TEXT NOT NULL DEFAULT 'email_import',
+  source TEXT NOT NULL DEFAULT 'admin_import',
   import_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
-CREATE TABLE card_listing_imports (      -- audit trail per smart-mailbox/admin import
+CREATE TABLE card_listing_imports (      -- audit trail per admin CSV import
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sender TEXT,
   recipient TEXT,
   subject TEXT,
-  channel TEXT NOT NULL DEFAULT 'email',   -- 'email' | 'admin'
+  channel TEXT NOT NULL DEFAULT 'admin',   -- 'admin'
   file_names TEXT,
   rows_seen INTEGER NOT NULL DEFAULT 0,
   rows_upserted INTEGER NOT NULL DEFAULT 0,
   rows_skipped INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'ok',       -- 'ok' | 'partial' | 'error' | 'processing'
   errors TEXT,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-```
-
-### Smart-mailbox sender whitelist
-
-Migration: `worker/migrations/0028_card_listing_senders.sql`.
-
-Senders allowed to import card listings via the smart mailbox (email handler or
-MailerSend webhook). Admin-managed only (`/api/admin/cards/senders*`), seeded
-with the owner address. If any active row exists, only those senders may import.
-
-```sql
-CREATE TABLE card_listing_senders (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email TEXT NOT NULL UNIQUE,
-  is_active INTEGER NOT NULL DEFAULT 1,
-  added_by TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 ```

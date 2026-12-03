@@ -1,10 +1,10 @@
 /**
  * Cards listed for sale on the shop ("Singles" page).
  *
- * Listings are imported from ManaBox CSV exports, either through the smart
- * mailbox (email handler in inbound-cards-email.js) or the admin import
- * endpoint registered here. Imports add/update rows; they never deactivate
- * rows that are missing from a CSV (staff deactivate via the admin API).
+ * Listings are imported from ManaBox CSV exports via the admin import
+ * endpoint registered here (drag-and-drop in the admin dashboard). Imports
+ * add/update rows; they never deactivate rows that are missing from a CSV
+ * (staff deactivate via the admin API).
  *
  * Prices: ask_price_pence is integer pence GBP. On import it defaults to the
  * purchase price converted to GBP (CARD_LISTINGS_GBP_PER_EUR for EUR files,
@@ -26,7 +26,6 @@ import {
 
 export const LISTINGS_MAX_ROWS = 400
 export const LISTINGS_MAX_CHARS = 1_000_000
-export const LISTINGS_MAX_FILES = 10
 const LISTINGS_MAX_ASK_PENCE = 10_000_000 // £100k ceiling for a single card
 
 /**
@@ -138,7 +137,7 @@ async function imageForScryfallId(env, scryfallId) {
 /**
  * Insert or update listing rows. Returns per-import counts and errors.
  */
-export async function upsertListings(env, lines, { source = 'email_import', importId = null } = {}) {
+export async function upsertListings(env, lines, { source = 'admin_import', importId = null } = {}) {
   let upserted = 0
   let skipped = 0
   const errors = []
@@ -190,60 +189,6 @@ export async function upsertListings(env, lines, { source = 'email_import', impo
   return { upserted, skipped, errors }
 }
 
-/**
- * Shared import pipeline used by both the email handler and the MailerSend
- * inbound webhook: parse each CSV part and upsert the rows.
- * parts: [{ filename, text }]; meta: { sender, recipient, subject, channel }
- */
-export async function importCsvParts(env, parts, meta) {
-  if (!parts.length) {
-    const importId = await recordImport(env, {
-      sender: meta.sender, recipient: meta.recipient, subject: meta.subject,
-      channel: meta.channel || 'email', file_names: [], status: 'error', errors: ['no_csv']
-    }).catch(() => null)
-    return { importId, rowsSeen: 0, rowsUpserted: 0, rowsSkipped: 0, errors: ['no_csv'], status: 'error' }
-  }
-  const importId = await recordImport(env, {
-    sender: meta.sender,
-    recipient: meta.recipient,
-    subject: meta.subject,
-    channel: meta.channel || 'email',
-    file_names: parts.map(p => p.filename),
-    status: 'processing'
-  }).catch(() => null)
-
-  let rowsSeen = 0
-  let rowsUpserted = 0
-  let rowsSkipped = 0
-  const errors = []
-
-  for (const part of parts.slice(0, LISTINGS_MAX_FILES)) {
-    if (part.text.length > LISTINGS_MAX_CHARS) {
-      rowsSkipped++
-      errors.push(`${part.filename}: csv_too_large`)
-      continue
-    }
-    const result = parseListingCsv(part.text)
-    if (!result.ok) {
-      rowsSkipped++
-      errors.push(`${part.filename}: ${result.error}`)
-      continue
-    }
-    rowsSeen += result.lines.length
-    errors.push(...(result.errors || []).map(e => `${part.filename}: ${e}`))
-    const upserted = await upsertListings(env, result.lines, { source: meta.source || 'email_import', importId })
-    rowsUpserted += upserted.upserted
-    rowsSkipped += upserted.skipped
-    errors.push(...(upserted.errors || []))
-  }
-
-  const status = errors.length ? (rowsUpserted ? 'partial' : 'error') : 'ok'
-  if (importId) {
-    await updateImport(env, importId, { rows_seen: rowsSeen, rows_upserted: rowsUpserted, rows_skipped: rowsSkipped, status, errors }).catch(() => null)
-  }
-  return { importId, rowsSeen, rowsUpserted, rowsSkipped, errors, status }
-}
-
 export async function recordImport(env, fields) {
   const res = await env.DB.prepare(`
     INSERT INTO card_listing_imports (
@@ -254,7 +199,7 @@ export async function recordImport(env, fields) {
     fields.sender || null,
     fields.recipient || null,
     String(fields.subject || '').slice(0, 300) || null,
-    fields.channel || 'email',
+    fields.channel || 'admin',
     Array.isArray(fields.file_names) ? fields.file_names.join(', ').slice(0, 500) : (fields.file_names || null),
     fields.rows_seen || 0,
     fields.rows_upserted || 0,
@@ -415,7 +360,7 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
     }
   })
 
-  // Admin: manual CSV import (same pipeline as the smart mailbox)
+  // Admin: manual CSV import from the admin dashboard (drag-and-drop)
   app.post('/admin/cards/import', requireAdmin, async (c) => {
     try {
       const contentType = c.req.header('content-type') || ''
@@ -464,56 +409,6 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
       })
     } catch (e) {
       console.error('[admin/cards/import]', e)
-      return c.json({ error: 'internal_error' }, 500)
-    }
-  })
-
-  // Admin: sender whitelist for the smart mailbox (never exposed publicly).
-  // Rows may be full addresses or bare domains (@ optional).
-  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-  const DOMAIN_RE = /^@?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i
-
-  app.get('/admin/cards/senders', requireAdmin, async (c) => {
-    try {
-      const { results } = await c.env.DB.prepare(
-        'SELECT id, email, is_active, added_by, created_at FROM card_listing_senders ORDER BY id ASC'
-      ).all()
-      return c.json({ senders: results || [] })
-    } catch (e) {
-      console.error('[admin/cards/senders]', e)
-      return c.json({ error: 'internal_error' }, 500)
-    }
-  })
-
-  app.post('/admin/cards/senders', requireAdmin, async (c) => {
-    try {
-      const body = await c.req.json().catch(() => ({}))
-      const email = String(body.email || '').trim().toLowerCase().replace(/^@/, '@')
-      if ((!EMAIL_RE.test(email) && !DOMAIN_RE.test(email)) || email.length > 254) {
-        return c.json({ error: 'invalid_email' }, 400)
-      }
-      const adminUser = c.get('adminUser') || {}
-      await c.env.DB.prepare(`
-        INSERT INTO card_listing_senders (email, added_by) VALUES (?, ?)
-        ON CONFLICT(email) DO UPDATE SET is_active = 1
-      `).bind(email, adminUser.email || 'admin').run()
-      const row = await c.env.DB.prepare('SELECT * FROM card_listing_senders WHERE email = ?').bind(email).first()
-      return c.json({ sender: row }, 201)
-    } catch (e) {
-      console.error('[admin/cards/senders POST]', e)
-      return c.json({ error: 'internal_error' }, 500)
-    }
-  })
-
-  app.delete('/admin/cards/senders/:id', requireAdmin, async (c) => {
-    try {
-      const id = Number(c.req.param('id'))
-      if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'bad_id' }, 400)
-      const res = await c.env.DB.prepare('DELETE FROM card_listing_senders WHERE id = ?').bind(id).run()
-      if (!res.meta?.changes) return c.json({ error: 'not_found' }, 404)
-      return c.json({ ok: true })
-    } catch (e) {
-      console.error('[admin/cards/senders DELETE]', e)
       return c.json({ error: 'internal_error' }, 500)
     }
   })

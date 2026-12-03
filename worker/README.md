@@ -9,7 +9,8 @@ Setup steps
 - `0004_schema_tables.sql` — promo_codes, sponsored_memberships, email_verification_tokens
 - `0005_additive_columns.sql` — one-time column adds for fresh databases only
 - `0009_product_ean_archive.sql` — product `ean` + `catalog_status` (archived imports stay in DB, hidden from the shop)
-- `0027_card_listings.sql` — `card_listings` + `card_listing_imports` for cards-for-sale imported via the smart mailbox (see `docs/smart-mailbox-cards.md`)
+- `0027_card_listings.sql` — `card_listings` + `card_listing_imports` for cards-for-sale imported from ManaBox CSVs in the admin (see `docs/card-listings.md`)
+- `0029_drop_card_listing_senders.sql` — drops the unused `card_listing_senders` table from the retired email-ingress design
 
 3) Set secrets
 - wrangler secret put SUMUP_CLIENT_ID
