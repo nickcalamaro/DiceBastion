@@ -441,6 +441,17 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     expect(body.error).toBe('no_csv')
   })
 
+  test('imports a CSV pasted into the plain-text body (no attachments — the include_attachments=false path)', async () => {
+    const res = await post(SECRET, payload({ attachments: [], text: csv }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    expect(await env.DB.prepare(`SELECT id FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()).toBeTruthy()
+    const audit = await env.DB.prepare(`SELECT file_names FROM card_listing_imports WHERE channel = 'webhook' ORDER BY id DESC LIMIT 1`).first()
+    expect(audit.file_names).toContain('message-body.csv')
+  })
+
   test('imports a CSV sniffed from a mislabelled attachment (text/plain .txt)', async () => {
     const res = await post(SECRET, payload({
       attachments: [{ name: 'manabox-export.txt', type: 'text/plain', content: Buffer.from(csv, 'utf8').toString('base64') }]

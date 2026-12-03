@@ -113,19 +113,28 @@ No SMTP credentials needed: outbound replies use the existing
   recipient on `inbound.dicebastion.com` matches the route.
 
   How to get the CSV to the worker — MailerSend **rejects the whole message at
-  the route** if an attachment has a MIME type it does not support, and Gmail
-  labels `.csv` files `text/comma-separated-values`, which is one of those.
-  In that case the webhook never fires (activity log shows "Attachments contain
-  an unsupported file type"). Any of these works:
+  the route** (`inbound_message.rejected`, reason `unsupported_attachment_type`)
+  when an attachment has a MIME type it cannot forward, and Gmail labels `.csv`
+  files `text/comma-separated-values`, which is one of those. In that case the
+  webhook never fires (activity log shows "Attachments contain an unsupported
+  file type"). Recommended setup:
 
-  1. **Paste the CSV into the message body** (no attachment) — simplest and
-     always accepted.
-  2. **Zip the export** (`manabox.zip` containing the `.csv`) — `application/zip`
-     is supported and the worker unpacks it.
-  3. Attach the `.csv` as-is from a client that sends a supported type
-     (`text/csv`, `application/octet-stream`, …) — the worker also sniffs
-     attachment content, so a mislabelled CSV (e.g. `.txt`/`text/plain`) is
-     still imported.
+  1. **Turn "Attachments" OFF on the route** (`include_attachments: false` in
+     the API / the Attachments toggle in the UI). Attachments are then dropped
+     before forwarding, so an unsupported attachment can no longer reject the
+     message.
+  2. **Paste the CSV into the message body** (no attachment). The worker
+     imports a plain-text body that starts with the `Name,` header row.
+
+  If you prefer real file attachments, keep Attachments ON and use a type
+  MailerSend can forward — the worker accepts:
+
+  - a `.zip` containing the `.csv` (worker unpacks stored + deflated zips),
+  - a `.csv` sent as a supported MIME type,
+  - or any attachment whose content sniffs as a ManaBox CSV (e.g. a `.txt` /
+    `text/plain` file) — content sniffing means the client label no longer
+    matters, but the *route-level* rejection above still applies to types
+    MailerSend itself refuses, so body-paste or zip are the reliable paths.
 - HTTP API (once deployed): `POST https://dicebastion.com/api/admin/cards/import`
   with `X-Admin-Key` and a raw `text/csv` body or `{"csv": "..."}` JSON:
 
