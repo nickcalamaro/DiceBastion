@@ -31,8 +31,8 @@ updated/added counts. `POST /api/admin/buyback/cases/:id/credit` accepts JSON
   default ask price = purchase price × the **EUR→GBP rate** set on the Cards tab
   (stored in the `card_settings` table, default 0.85, overridable per deploy via
   `CARD_LISTINGS_GBP_PER_EUR`) × `CARD_LISTINGS_MARKUP_PERCENT` if set; other
-  currencies list as price on request. Editing a price in the admin sets
-  `ask_price_locked = 1` and survives imports.
+  currencies list as price on request. Every import reprices to this baseline,
+  even after a manual price edit (no price lock).
 - Images come from `mtg_printings` by Scryfall ID. The catalog stores Scryfall's
   146px webp `thumb`; for the shop the URL is rewritten to the 672x936 CDN
   variant (`display` for webp, `large` for jpg — `scryfallImageUrlAtSize` in
@@ -87,7 +87,7 @@ Schema: `Database_Schema.md` ("Cards for sale"), migrations `0027` + `0030`.
 | GET | `/api/product-categories?cards=1` | public | Categories used by card products |
 | GET | `/api/cards/for-sale` | public | Legacy listing catalogue (`q`, `set`, `foil`, `condition`, `min_pence`, `max_pence`, `limit`, `offset`) |
 | GET | `/api/admin/cards/listings` | admin | All listings incl. inactive |
-| PATCH | `/api/admin/cards/listings/:id` | admin | Edit `ask_price_pence` (locks price), `quantity`, `is_active`, `notes` — syncs the product row |
+| PATCH | `/api/admin/cards/listings/:id` | admin | Edit `ask_price_pence`, `quantity`, `is_active`, `notes` (next import reprices) — syncs the product row |
 | DELETE | `/api/admin/cards/listings/:id` | admin | Remove a listing (archives its product row) |
 | POST | `/api/admin/cards/import` | admin | CSV import (reports `rows_added`/`rows_updated`) — syncs product rows |
 | GET/PUT | `/api/admin/cards/settings` | admin | EUR→GBP baseline rate (`gbp_per_eur`, default 0.85) |

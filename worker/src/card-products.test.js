@@ -208,7 +208,7 @@ describe('cards as products: listing sync', () => {
     expect(inactive.is_active).toBe(0)
   })
 
-  test('re-import keeps a locked manual price on the product', async () => {
+  test('re-import reprices a manually edited card back to the CSV baseline', async () => {
     await seed()
     const smaug = await listingByName('Smaug the Magnificent')
     await SELF.fetch(`https://localhost/admin/cards/listings/${smaug.id}`, {
@@ -220,7 +220,7 @@ describe('cards as products: listing sync', () => {
     const result = await upsertListings(env, parseListingCsv(csv).lines, { source: 'admin_import' })
     expect(result.upserted).toBe(3)
     const after = await productByListingId(smaug.id)
-    expect(after.price).toBe(5000) // ask_price_locked = 1
+    expect(after.price).toBe(2113) // back to the CSV baseline: £21.13 GBP
     expect(after.stock_quantity).toBe(3)
   })
 
@@ -257,7 +257,7 @@ describe('cards as products: listing sync', () => {
     expect(product.price).toBe(Math.round(4.98 * 0.85 * 100))
   })
 
-  test('admin product edits sync back to the card listing (price locks)', async () => {
+  test('admin product edits sync back to the card listing', async () => {
     await seed()
     const wasteNot = await listingByName('Waste Not')
     const product = await productByListingId(wasteNot.id)
@@ -269,7 +269,7 @@ describe('cards as products: listing sync', () => {
     expect(res.status).toBe(200)
     const listing = await listingByName('Waste Not')
     expect(Number(listing.ask_price_pence)).toBe(7777)
-    expect(Number(listing.ask_price_locked)).toBe(1)
+    expect(Number(listing.ask_price_locked)).toBe(0) // no lock: the next import reprices
     // Cards carry no cost lot, so the product stock field maps to listing quantity.
     expect(listing.quantity).toBe(9)
   })

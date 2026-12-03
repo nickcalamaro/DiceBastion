@@ -6,11 +6,11 @@
  * add/update rows; they never deactivate rows that are missing from a CSV
  * (staff deactivate via the admin API).
  *
- * Prices: ask_price_pence is integer pence GBP. On import it defaults to the
- * purchase price converted to GBP (the EUR→GBP rate set on the admin Cards
- * tab, default 0.85, for EUR files, plus CARD_LISTINGS_MARKUP_PERCENT). Once
- * staff edit a price manually the row is ask_price_locked and later imports
- * keep the manual price.
+ * Prices: ask_price_pence is integer pence GBP. On import it is always set to
+ * the purchase price converted to GBP (the EUR→GBP rate set on the admin Cards
+ * tab, default 0.85, for EUR files, plus CARD_LISTINGS_MARKUP_PERCENT) — every
+ * import reprices, even after a manual edit. (The old ask_price_locked flag is
+ * kept in the schema but no longer written or respected.)
  *
  * Accounts: cards carry no cost of goods sold. Trade-ins are debited as card
  * buyback credit (store_credit_ledger 'buyback_credit' → the accounts' card
@@ -357,7 +357,7 @@ export async function syncProductToListing(db, productId, fields = {}) {
   }
   if (fields.price !== undefined) {
     const pence = Math.max(0, Math.trunc(Number(fields.price) || 0))
-    sets.push('ask_price_pence = ?', 'ask_price_locked = 1')
+    sets.push('ask_price_pence = ?')
     binds.push(pence)
   }
   if (fields.stock_quantity !== undefined) {
@@ -444,8 +444,7 @@ export async function upsertListings(env, lines, { source = 'admin_import', impo
           notes = excluded.notes,
           purchase_price_major = excluded.purchase_price_major,
           purchase_currency = excluded.purchase_currency,
-          ask_price_pence = CASE WHEN card_listings.ask_price_locked = 1
-            THEN card_listings.ask_price_pence ELSE excluded.ask_price_pence END,
+          ask_price_pence = excluded.ask_price_pence,
           image_url = COALESCE(excluded.image_url, card_listings.image_url),
           is_active = 1,
           source = excluded.source,
@@ -626,7 +625,7 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
         if (pence !== null && (!Number.isInteger(pence) || pence <= 0 || pence > LISTINGS_MAX_ASK_PENCE)) {
           return c.json({ error: 'invalid_price' }, 400)
         }
-        sets.push('ask_price_pence = ?', 'ask_price_locked = 1')
+        sets.push('ask_price_pence = ?')
         binds.push(pence)
       }
       if (body.is_active !== undefined) {

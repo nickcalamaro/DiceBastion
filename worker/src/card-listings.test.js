@@ -163,7 +163,7 @@ describe('defaultAskPricePence', () => {
 })
 
 describe('upsertListings', () => {
-  test('inserts rows with image lookup and re-import updates without clobbering locked price', async () => {
+  test('inserts rows with image lookup and re-import reprices to the CSV baseline', async () => {
     const parsed = parseListingCsv(SAMPLE_CSV)
     const first = await upsertListings(env, parsed.lines, { source: 'admin_import', importId: 1 })
     expect(first.upserted).toBe(3)
@@ -175,14 +175,15 @@ describe('upsertListings', () => {
     expect(row.ask_price_pence).toBe(Math.round(4.98 * 0.85 * 100))
     expect(row.is_active).toBe(1)
 
-    // lock the price manually, then re-import with a new quantity
-    await env.DB.prepare('UPDATE card_listings SET ask_price_pence = 9999, ask_price_locked = 1 WHERE dedupe_key = ?').bind('mb:85839').run()
+    // manually change the price, then re-import with a new quantity: the
+    // import always reprices to the CSV baseline (no price lock)
+    await env.DB.prepare('UPDATE card_listings SET ask_price_pence = 9999 WHERE dedupe_key = ?').bind('mb:85839').run()
     const updatedCsv = SAMPLE_CSV.replace('Waste Not,WOT,Wilds of Eldraine: Enchanting Tales,38,normal,rare,1,', 'Waste Not,WOT,Wilds of Eldraine: Enchanting Tales,38,normal,rare,5,')
     const second = await upsertListings(env, parseListingCsv(updatedCsv).lines, { source: 'admin_import', importId: 2 })
     expect(second.upserted).toBe(3)
     const after = await env.DB.prepare('SELECT * FROM card_listings WHERE dedupe_key = ?').bind('mb:85839').first()
     expect(after.quantity).toBe(5)
-    expect(after.ask_price_pence).toBe(9999)
+    expect(after.ask_price_pence).toBe(Math.round(4.98 * 0.85 * 100))
     expect(after.import_id).toBe(2)
   })
 })
@@ -272,7 +273,7 @@ describe('card listing routes', () => {
     expect(patch.status).toBe(200)
     const patched = await env.DB.prepare('SELECT ask_price_pence, ask_price_locked FROM card_listings WHERE id = ?').bind(row.id).first()
     expect(Number(patched.ask_price_pence)).toBe(5000)
-    expect(Number(patched.ask_price_locked)).toBe(1)
+    expect(Number(patched.ask_price_locked)).toBe(0) // no lock: the next import reprices
 
     const del = await SELF.fetch(`https://localhost/admin/cards/listings/${row.id}`, { method: 'DELETE', headers: ADMIN })
     expect(del.status).toBe(200)

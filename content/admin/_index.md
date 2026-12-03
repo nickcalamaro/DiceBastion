@@ -707,7 +707,7 @@ Show archived import products
 <h2 class="admin-section-heading admin-mt-0">Import cards from a ManaBox CSV</h2>
 <p class="admin-text-muted" style="margin: 0 0 1rem; font-size: 0.9375rem; max-width: 52rem;">
 Drag a ManaBox collection export (<code>.csv</code>) onto the box below (or click to browse).
-Required columns: <code>Name</code>, <code>Quantity</code>. Rows upsert by ManaBox ID (or Scryfall ID + foil + condition + language), so re-importing an updated export updates prices and quantities and never unlists cards — the result line tells you how many cards were updated vs added. Editing a price in the list below locks it against future imports. Listed cards appear on <strong>shop.dicebastion.com/cards/</strong>. Limits: 1 MB and 400 rows per file.
+Required columns: <code>Name</code>, <code>Quantity</code>. Rows upsert by ManaBox ID (or Scryfall ID + foil + condition + language), so re-importing an updated export updates prices and quantities and never unlists cards — the result line tells you how many cards were updated vs added. Prices always reprice to the CSV baseline (purchase price × EUR→GBP rate) on import, even after a manual edit below. Listed cards appear on <strong>shop.dicebastion.com/cards/</strong>. Limits: 1 MB and 400 rows per file.
 </p>
 <div class="admin-flex admin-mb-1" style="gap: 0.75rem; align-items: end; flex-wrap: wrap;">
 <div>

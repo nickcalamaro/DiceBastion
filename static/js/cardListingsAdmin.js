@@ -117,8 +117,8 @@
       return `<tr data-id="${l.id}">
 <td>${l.image_url ? `<img src="${escapeHtml(l.image_url)}" alt="" style="width:36px;height:50px;object-fit:contain;">` : ''}</td>
 <td>${escapeHtml(l.name)}<br><small class="admin-text-small">${escapeHtml([l.set_code, l.collector_number].filter(Boolean).join(' · '))}${l.foil ? ' · foil' : ''} · ${escapeHtml(l.condition)} · ${escapeHtml(l.language)} · qty ${l.quantity}</small></td>
-<td><input type="number" step="0.01" min="0" class="form-input card-price-input" value="${priceInput}" placeholder="POA" style="max-width: 7rem;" ${l.ask_price_locked ? 'title="Manually priced (locked)"' : ''}></td>
-<td>${l.ask_price_locked ? '<span class="team-tag team-tag-primary">locked</span> ' : ''}${l.is_active ? '' : '<span class="team-tag team-tag-neutral">hidden</span>'}</td>
+<td><input type="number" step="0.01" min="0" class="form-input card-price-input" value="${priceInput}" placeholder="POA" style="max-width: 7rem;" title="Manual edits are overwritten by the next CSV import"></td>
+<td>${l.is_active ? '' : '<span class="team-tag team-tag-neutral">hidden</span>'}</td>
 <td>
 <button type="button" class="btn btn-secondary card-save-btn" style="padding: 0.25rem 0.75rem;">Save price</button>
 <button type="button" class="btn btn-secondary card-del-btn" style="padding: 0.25rem 0.75rem;">Remove</button>
