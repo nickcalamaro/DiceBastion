@@ -764,8 +764,13 @@ async function loadProducts() {
       fetch(`${API_BASE}/product-categories${cardsSuffix}`)
     ]);
     if (!productsRes.ok) throw new Error('products_http_' + productsRes.status);
-    allProducts = await productsRes.json();
-    if (!Array.isArray(allProducts)) allProducts = [];
+    const productsBody = await productsRes.json();
+    if (!Array.isArray(productsBody)) {
+      // API returned an error object (or something unexpected) — surface it
+      // instead of silently rendering an empty catalogue.
+      throw new Error('products_not_a_list: ' + JSON.stringify(productsBody).slice(0, 200));
+    }
+    allProducts = productsBody;
 
     let meta = [];
     try {
@@ -787,7 +792,7 @@ async function loadProducts() {
   } catch (error) {
     console.error('Failed to load products:', error);
     document.getElementById('product-grid').innerHTML =
-      '<div class="loading">Failed to load products. Please try again later.</div>';
+      '<div class="loading">Failed to load ' + (CARDS_MODE ? 'cards' : 'products') + '. Please try again later.</div>';
     const countEl = document.getElementById('shop-results-count');
     if (countEl) countEl.textContent = '';
     updateLoadMoreUi(0, 0);
@@ -1212,7 +1217,7 @@ function renderProducts(products, options) {
     if (hasFilters) {
       grid.innerHTML = `
       <div class="empty-state">
-        <h2>No matching products</h2>
+        <h2>${CARDS_MODE ? 'No matching cards' : 'No matching products'}</h2>
         <p>Try a different search or category.</p>
         <button type="button" class="category-btn" id="shop-clear-filters">Clear filters</button>
       </div>
@@ -1230,8 +1235,8 @@ function renderProducts(products, options) {
     } else {
       grid.innerHTML = `
       <div class="empty-state">
-        <h2>No products available yet</h2>
-        <p>Check back soon for new items!</p>
+        <h2>${CARDS_MODE ? 'No cards available yet' : 'No products available yet'}</h2>
+        <p>Check back soon for new ${CARDS_MODE ? 'cards' : 'items'}!</p>
       </div>
     `;
     }
@@ -1455,9 +1460,9 @@ document.addEventListener('DOMContentLoaded', async function() {
   await Promise.all(initialTasks);
   updateCartBadge();
 
-  if (allProducts.length > 0) {
-    const loc = applyShopStateFromUrl();
-    const match = loc.product && allProducts.find(p => p.slug === loc.product);
-    if (match) showProductDetail(match.id, match.slug);
-  }
+  // Always render, even when the catalogue is empty — otherwise the grid
+  // stays on "Loading..." until the first filter click.
+  const loc = applyShopStateFromUrl();
+  const match = loc.product && allProducts.find(p => p.slug === loc.product);
+  if (match) showProductDetail(match.id, match.slug);
 });

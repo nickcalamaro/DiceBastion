@@ -8,7 +8,7 @@ url: "/cards/"
 <div id="shop-app">
   <div class="shop-header">
     <h1>Cards for sale</h1>
-    <p>Magic: The Gathering singles from the Dice Bastion collection. Search by card name or set, filter by set, and add cards to your cart — they check out together with everything else in the <a href="/">shop</a>.</p>
+    <p>Magic: The Gathering singles from the Dice Bastion collection.</p>
   </div>
 
   <!-- Search Bar (same search as the shop homepage) -->

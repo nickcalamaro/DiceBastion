@@ -317,6 +317,19 @@ describe('cards as products: public catalogue endpoints', () => {
     expect(rows.some((p) => String(p.slug || '').startsWith('card-'))).toBe(false)
   })
 
+  test('GET /products?cards=1 returns a JSON array (possibly empty) when no cards exist', async () => {
+    await createSchema() // only the regular "Catan" product, no listings
+    const res = await SELF.fetch('https://localhost/products?cards=1')
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(Array.isArray(body)).toBe(true)
+    expect(body).toEqual([])
+    // and the regular shop still returns the regular product
+    const shopRes = await SELF.fetch('https://localhost/products')
+    const shopRows = await shopRes.json()
+    expect(shopRows.map((p) => p.slug)).toEqual(['catan'])
+  })
+
   test('GET /products?cards=1 returns only cards with card metadata attached', async () => {
     await seed()
     const res = await SELF.fetch('https://localhost/products?cards=1')
