@@ -181,14 +181,38 @@ export function thumbFromScryfall(card) {
   return parsed.toString()
 }
 
-/** Scryfall CDN image sizes — the first path segment of a cards.scryfall.io URL. */
-const SCRYFALL_IMAGE_SIZES = new Set(['png', 'border_crop', 'art_crop', 'small', 'normal', 'large', 'thumb'])
+/**
+ * Scryfall CDN image sizes, grouped by the file format cards.scryfall.io
+ * actually serves for them. The size is the first path segment, but the
+ * segment and extension must match: /large/front/.../card.webp is a 404.
+ * webp sizes: thumb 146x204, crop 480x680, grid 488x680, display 672x936,
+ * art 626x457. jpg sizes: small 146x204, normal 488x680, large 672x936,
+ * art_crop, border_crop. png: 745x1040.
+ */
+const SCRYFALL_WEBP_SIZES = new Set(['thumb', 'crop', 'grid', 'display', 'art'])
+const SCRYFALL_JPG_SIZES = new Set(['small', 'normal', 'large', 'art_crop', 'border_crop'])
+const SCRYFALL_IMAGE_SIZES = new Set([...SCRYFALL_WEBP_SIZES, ...SCRYFALL_JPG_SIZES, 'png'])
+
+/** Logical size -> concrete CDN segment per file family (nearest equivalent). */
+const SCRYFALL_SIZE_BY_FAMILY = {
+  webp: {
+    thumb: 'thumb', small: 'thumb', crop: 'crop', normal: 'grid', grid: 'grid',
+    large: 'display', display: 'display', png: 'display', art: 'art',
+    art_crop: 'art', border_crop: 'grid'
+  },
+  jpg: {
+    thumb: 'small', small: 'small', crop: 'normal', normal: 'normal', grid: 'normal',
+    large: 'large', display: 'large', png: 'large', art: 'art_crop',
+    art_crop: 'art_crop', border_crop: 'border_crop'
+  }
+}
 
 /**
  * Rewrite a stored Scryfall image URL to another CDN size (e.g. thumb -> large
- * for the /cards/ shop tiles). cards.scryfall.io encodes the size as the first
- * path segment, so this works for every already-stored thumb. Non-Scryfall or
- * unrecognised URLs are returned unchanged.
+ * for the /cards/ shop tiles). The target segment is resolved within the file
+ * family implied by the URL's extension, so a webp thumb becomes /display/
+ * (672x936 webp — same pixels as jpg /large/) rather than the 404ing
+ * /large/*.webp. Non-Scryfall or unrecognised URLs are returned unchanged.
  */
 export function scryfallImageUrlAtSize(url, size) {
   const wanted = String(size || '')
@@ -203,7 +227,11 @@ export function scryfallImageUrlAtSize(url, size) {
   if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.scryfall.io')) return url
   const segments = parsed.pathname.split('/').filter(Boolean)
   if (!segments.length || !SCRYFALL_IMAGE_SIZES.has(segments[0])) return url
-  segments[0] = wanted
+  const ext = (segments[segments.length - 1].split('.').pop() || '').toLowerCase()
+  const family = ext === 'webp' ? 'webp' : ext === 'png' ? 'png' : 'jpg'
+  const target = family === 'png' ? 'png' : (SCRYFALL_SIZE_BY_FAMILY[family][wanted] || wanted)
+  if (!SCRYFALL_IMAGE_SIZES.has(target)) return url
+  segments[0] = target
   parsed.pathname = '/' + segments.join('/')
   return parsed.toString()
 }

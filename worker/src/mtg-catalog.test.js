@@ -150,17 +150,27 @@ describe('MTGJSON import rules', () => {
     expect(thumbFromScryfall({ image_uris: { thumb: 'https://example.com/card.webp' } })).toBeNull()
   })
 
-  test('scryfallImageUrlAtSize rewrites the CDN size segment', () => {
-    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'large'))
-      .toBe('https://cards.scryfall.io/large/front/a/b/card.webp')
+  test('scryfallImageUrlAtSize rewrites the CDN size within the file family', () => {
+    // webp thumbs upgrade to /display/ (672x936 webp) — /large/*.webp is a 404
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp?123', 'large'))
+      .toBe('https://cards.scryfall.io/display/front/a/b/card.webp?123')
+    // jpg URLs upgrade to /large/ (672x936 jpg)
     expect(scryfallImageUrlAtSize('https://cards.scryfall.io/small/front/a/b/card.jpg', 'large'))
       .toBe('https://cards.scryfall.io/large/front/a/b/card.jpg')
-    // already at the wanted size: unchanged
+    // a corrupted /large/*.webp segment is repaired to /display/
     expect(scryfallImageUrlAtSize('https://cards.scryfall.io/large/front/a/b/card.webp', 'large'))
-      .toBe('https://cards.scryfall.io/large/front/a/b/card.webp')
-    // png variant for maximum quality
+      .toBe('https://cards.scryfall.io/display/front/a/b/card.webp')
+    // webp family mappings
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/display/front/a/b/card.webp', 'thumb'))
+      .toBe('https://cards.scryfall.io/thumb/front/a/b/card.webp')
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'normal'))
+      .toBe('https://cards.scryfall.io/grid/front/a/b/card.webp')
+    // png requested from a webp URL caps at display (png only exists as .png)
     expect(scryfallImageUrlAtSize('https://cards.scryfall.io/thumb/front/a/b/card.webp', 'png'))
-      .toBe('https://cards.scryfall.io/png/front/a/b/card.webp')
+      .toBe('https://cards.scryfall.io/display/front/a/b/card.webp')
+    // png URLs stay png whatever is requested
+    expect(scryfallImageUrlAtSize('https://cards.scryfall.io/png/front/a/b/card.png', 'thumb'))
+      .toBe('https://cards.scryfall.io/png/front/a/b/card.png')
     // non-Scryfall / non-image / invalid URLs pass through untouched
     expect(scryfallImageUrlAtSize('https://cards.example/waste-not.png', 'large'))
       .toBe('https://cards.example/waste-not.png')

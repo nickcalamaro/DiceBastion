@@ -402,9 +402,10 @@ export async function archiveCardProduct(env, listingId) {
   `).bind(listingId).run()
 }
 
-// The catalog stores Scryfall's 146px thumb (right for buyback search rows);
-// the shop tiles and modal need more, so store the `large` (672x936) variant —
-// same CDN object, size is the first path segment.
+// The catalog stores Scryfall's 146px webp thumb (right for buyback search
+// rows); the shop tiles and modal need more, so resolve to the 672x936
+// variant — `large` for jpg URLs, `display` for webp (see
+// scryfallImageUrlAtSize: /large/*.webp is a 404).
 const SHOP_IMAGE_SIZE = 'large'
 
 async function imageForScryfallId(env, scryfallId) {
@@ -535,7 +536,7 @@ function publicListing(row) {
     quantity: row.quantity,
     ask_price_pence: row.ask_price_pence,
     currency: 'GBP',
-    image_url: row.image_url,
+    image_url: scryfallImageUrlAtSize(row.image_url, SHOP_IMAGE_SIZE) || row.image_url || null,
     notes: row.notes
   }
 }

@@ -288,6 +288,28 @@ function productImageSrc(url) {
   return '';
 }
 
+// cards.scryfall.io encodes the image size as the first path segment
+// (thumb 146w / display 672w for webp, small / large for jpg). Offer both so
+// grid tiles stay light while the modal renders the full-resolution image.
+function scryfallSrcset(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || !u.hostname.endsWith('.scryfall.io')) return '';
+    const seg = u.pathname.split('/').filter(Boolean);
+    const known = ['thumb', 'crop', 'grid', 'display', 'art', 'small', 'normal', 'large', 'art_crop', 'border_crop', 'png'];
+    if (!seg.length || known.indexOf(seg[0]) === -1) return '';
+    const ext = (seg[seg.length - 1].split('.').pop() || '').toLowerCase();
+    const smallSeg = ext === 'webp' ? 'thumb' : 'small';
+    if (seg[0] === smallSeg) return '';
+    const fullW = ({ display: 672, large: 672, png: 745, normal: 488, grid: 488, crop: 480, art_crop: 672, border_crop: 672 })[seg[0]] || 672;
+    const smallUrl = new URL(url);
+    smallUrl.pathname = '/' + [smallSeg].concat(seg.slice(1)).join('/');
+    return `${smallUrl.toString()} 146w, ${u.toString()} ${fullW}w`;
+  } catch (e) {
+    return '';
+  }
+}
+
 function productImageHtml(url, altHtml, className, extraStyle) {
   const src = productImageSrc(url);
   if (!src) {
@@ -295,7 +317,9 @@ function productImageHtml(url, altHtml, className, extraStyle) {
   }
   const styleAttr = extraStyle ? ` style="${extraStyle}"` : '';
   const cls = className ? ` class="${className}"` : '';
-  return `<img src="${escapeHtml(src)}" alt="${altHtml || ''}"${cls}${styleAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.removeAttribute('src');this.classList.add('product-image-placeholder');">`;
+  const srcset = scryfallSrcset(src);
+  const srcsetAttr = srcset ? ` srcset="${escapeHtml(srcset)}" sizes="(max-width: 700px) 45vw, 240px"` : '';
+  return `<img src="${escapeHtml(src)}" alt="${altHtml || ''}"${cls}${styleAttr}${srcsetAttr} loading="lazy" referrerpolicy="no-referrer" onerror="this.onerror=null;this.removeAttribute('src');this.classList.add('product-image-placeholder');">`;
 }
 
 function productGalleryUrls(product) {

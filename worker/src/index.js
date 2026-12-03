@@ -97,6 +97,7 @@ import {
   isCardProductRow,
   syncProductToListing
 } from './card-listings.js'
+import { scryfallImageUrlAtSize } from './mtgjson-import.js'
 
 // Replace generic cors with strict configurable CORS + debug logging
 const app = new Hono()
@@ -669,6 +670,9 @@ async function attachCardMeta(db, rows) {
     return {
       ...r,
       is_card: 1,
+      // Serve the 672x936 variant: stored card images are 146px webp thumbs
+      // (fine for buyback search), so resolve the CDN size on read.
+      image_url: scryfallImageUrlAtSize(r.image_url, 'large') || r.image_url,
       foil: !!l.foil,
       rarity: l.rarity,
       condition: l.condition,
