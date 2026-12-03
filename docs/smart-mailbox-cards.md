@@ -108,11 +108,13 @@ No SMTP credentials needed: outbound replies use the existing
 
 ## 5. Sending a list
 
-- Email: attach the ManaBox CSV export and send to
-  `cards@dicebastion.com`. Sender gets a confirmation
+- Email: attach the ManaBox CSV export and send to **`cards@in.dicebastion.com`**
+  directly (the `cards@dicebastion.com` Zoho alias is optional convenience).
+  The sender must be on the whitelist. Sender gets a confirmation
   email with counts; staff (`BUYBACK_NOTIFY_EMAIL`, falling back to
   `SUPPORT_CONTACT_EMAIL`) get a copy. Limits: 5 MB message, 10 CSV files,
-  1 MB and 400 rows per file.
+  1 MB and 400 rows per file. Only the `cards` recipient on `in.dicebastion.com`
+  matches the route; other addresses on that subdomain are not processed.
 - HTTP API (once deployed): `POST https://dicebastion.com/api/admin/cards/import`
   with `X-Admin-Key` and a raw `text/csv` body or `{"csv": "..."}` JSON:
 
