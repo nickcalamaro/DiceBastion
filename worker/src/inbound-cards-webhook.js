@@ -84,13 +84,7 @@ function bytesToBase64(bytes) {
 /** Convert a multipart/form-data inbound POST (Mailgun route / SendGrid
  *  Inbound Parse style) into the same shape partsFromPayload expects:
  *  file fields -> attachments (base64 content), raw/body-mime -> data.raw. */
-async function multipartToPayload(req) {
-  let fd
-  try {
-    fd = await req.formData()
-  } catch (_) {
-    return null
-  }
+async function multipartToPayload(fd) {
   const get = k => {
     const v = fd.get(k)
     return typeof v === 'string' ? v : ''
@@ -168,7 +162,23 @@ export function registerInboundCardsWebhook(app) {
     const contentType = c.req.header('Content-Type') || ''
     let body
     if (contentType.includes('multipart/form-data')) {
-      body = await multipartToPayload(c.req)
+      let fd
+      try {
+        fd = await c.req.formData()
+      } catch (_) {
+        return c.json({ error: 'bad_multipart' }, 400)
+      }
+      // Mailgun signs its webhooks: signature = HMAC-SHA256(signing_key, timestamp + token).
+      // If a signing key is configured and the fields are present, require a valid one.
+      const mgKey = String(c.env.MAILGUN_WEBHOOK_SIGNING_KEY || '')
+      const ts = fd.get('timestamp')
+      const token = fd.get('token')
+      const sig = fd.get('signature')
+      if (mgKey && ts && token && sig) {
+        const expected = await hmacSha256Hex(mgKey, `${ts}${token}`)
+        if (!secretMatches(expected, String(sig))) return c.json({ error: 'bad_signature' }, 401)
+      }
+      body = await multipartToPayload(fd)
       if (!body) return c.json({ error: 'bad_multipart' }, 400)
     } else {
       const rawBody = await c.req.text()

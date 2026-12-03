@@ -507,6 +507,33 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     expect((await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: fd })).status).toBe(403)
   })
 
+  test('multipart POSTs with Mailgun timestamp/token/signature are verified when a signing key is set', async () => {
+    const ts = '1700000000'
+    const token = 'tok123'
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('mg-test-key'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    const sig = Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(ts + token))), b => b.toString(16).padStart(2, '0')).join('')
+
+    const good = new FormData()
+    good.append('recipient', 'cards@inbound.dicebastion.com')
+    good.append('from', 'jen@dicebastion.com')
+    good.append('timestamp', ts)
+    good.append('token', token)
+    good.append('signature', sig)
+    good.append('attachment-1', new Blob([csv], { type: 'text/csv' }), 'x.csv')
+    const res = await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: good })
+    expect(res.status).toBe(200)
+    expect((await res.json()).rows_upserted).toBe(1)
+
+    const bad = new FormData()
+    bad.append('recipient', 'cards@inbound.dicebastion.com')
+    bad.append('from', 'jen@dicebastion.com')
+    bad.append('timestamp', ts)
+    bad.append('token', token)
+    bad.append('signature', 'deadbeef')
+    bad.append('attachment-1', new Blob([csv], { type: 'text/csv' }), 'x.csv')
+    expect((await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: bad })).status).toBe(401)
+  })
+
   test('imports a CSV from data.raw when the attachments array is empty (include_attachments=false)', async () => {
     const raw = [
       'From: Jen <jen@dicebastion.com>',

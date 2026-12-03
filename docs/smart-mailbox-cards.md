@@ -85,14 +85,19 @@ rejects some attachment MIME types at the route, e.g. Gmail's
 `text/comma-separated-values`).
 
 The worker's webhook URL accepts those providers directly — point the same URL
-at them and POST multipart/form-data (no `Signature` header needed; the
-unguessable path secret + sender whitelist still gate access):
+at them and POST multipart/form-data (the unguessable path secret + sender
+whitelist still gate access):
 
-- **Mailgun**: Routes → add route, expression `match_recipient(".*@inbound.dicebastion.com")`
-  → forward to `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`.
-  Point the subdomain's MX at Mailgun (`mxa.mailgun.org` / `mxb.mailgun.org`)
-  instead of MailerSend, SPF `include:mailgun.org`. The worker reads the
-  `body-mime`/`raw` field and the `attachment-N` file parts.
+- **Mailgun (recommended)**: point the subdomain's DNS at Mailgun instead of
+  MailerSend — `inbound.dicebastion.com` MX → `mxa.mailgun.org` (10) and
+  `mxb.mailgun.org` (20), TXT → `v=spf1 include:mailgun.org ~all`. In Mailgun:
+  **Receiving → Routes → Create route**, expression
+  `match_recipient(".*@inbound.dicebastion.com")`, action
+  `forward("https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>")`.
+  The worker reads the `body-mime` field and the `attachment-N` file parts.
+  Optionally set the worker secret `MAILGUN_WEBHOOK_SIGNING_KEY` (Mailgun
+  dashboard → Security → webhook signing key) and redeploy: the worker then
+  verifies Mailgun's `timestamp`/`token`/`signature` HMAC on every POST.
 - **SendGrid Inbound Parse**: point the subdomain MX at SendGrid
   (`mx.sendgrid.net`), add an Inbound Parse URL = the webhook URL above, and
   tick "POST the raw, full MIME message" so the `raw` field is included. The
@@ -102,6 +107,13 @@ The worker parses raw MIME with postal-mime and sniffs attachment content, so
 the CSV is found regardless of its MIME type or filename (`.zip` archives are
 unpacked too). Verified live against the deployed worker with a
 `text/comma-separated-values` multipart file part.
+
+Note: MailerSend itself cannot deliver this CSV at all — with
+`include_attachments: false` the message is forwarded but the attachment
+content is stripped from both the `attachments` array and `data.raw` (verified:
+audit row with `no_csv`), and with attachments included the route rejects the
+whole message (`unsupported_attachment_type`). Keep MailerSend for outbound
+mail only.
 
 If the sending service can speak HTTPS at all, the simplest option of all is
 no email: `POST https://dicebastion.com/api/admin/cards/import` with
