@@ -25,11 +25,18 @@ function secretMatches(provided, expected) {
   return diff === 0
 }
 
-function decodeBase64ToText(b64) {
-  const bin = atob(String(b64 || '').replace(/\s+/g, ''))
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return new TextDecoder().decode(bytes)
+function decodeBase64ToText(value) {
+  const s = String(value || '').replace(/\s+/g, '')
+  // Tolerate payloads that already carry plain text rather than base64
+  if (!/^[A-Za-z0-9+/=]+$/.test(s) || s.length % 4 !== 0) return String(value || '')
+  try {
+    const bin = atob(s)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new TextDecoder().decode(bytes)
+  } catch (_) {
+    return String(value || '')
+  }
 }
 
 function firstEmail(value) {
@@ -43,7 +50,8 @@ function firstEmail(value) {
 
 async function partsFromPayload(data) {
   const parts = []
-  for (const att of data.attachments || []) {
+  const attachments = data.attachments || (data.email && data.email.attachments) || []
+  for (const att of attachments) {
     const name = String(att.name || att.filename || '')
     const type = String(att.type || att.content_type || att.contentType || '')
     if (/\.csv$/i.test(name) || type.includes('csv')) {
@@ -72,6 +80,10 @@ export function registerInboundCardsWebhook(app) {
     }
     const body = await c.req.json().catch(() => null)
     if (!body || typeof body !== 'object') return c.json({ error: 'bad_json' }, 400)
+
+    // MailerSend validates the webhook URL with a test ping before saving the
+    // route; it must return 2xx (see developers.mailersend.com/api/v1/email/inbound)
+    if (body.type === 'webhook.test') return c.json({ ok: true })
 
     const data = body.data && typeof body.data === 'object' ? body.data : body
     const from = String(firstEmail(data.from) || firstEmail(data.sender) || '').trim().toLowerCase()

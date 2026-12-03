@@ -37,20 +37,46 @@ migration `worker/migrations/0027_card_listings.sql`.
 
 ## 2. MailerSend — create the inbound route
 
-Dashboard (app.mailersend.com) → Inbound Routes → Add route, or API
-`POST https://api.mailersend.com/v1/inbound` with your MailerSend API token:
+References: API reference <https://developers.mailersend.com/api/v1/email/inbound>,
+help article <https://www.mailersend.com/help/inbound-route>, dashboard guide
+<https://developers.mailersend.com/guides/creating-email-threads>.
 
-- Domain: `dicebastion.com` (your verified sending domain), inbound domain:
-  `in.dicebastion.com`
-- Catch filter: `catch_recipient` **equal**
-  `wouiy5y2u35ygn23857hnt2378n2378` (so only the secret address triggers;
-  or `match_all` on the subdomain if you prefer catch-all)
-- Forward: type **webhook**, URL
-  `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`
-  (pick a long random secret, set it as a worker secret in step 4), enable
-  **include attachments** (CSVs arrive base64 in `data.attachments[]`), and
-  set a forward secret if you want signature verification.
-- Enable the route. MailerSend verifies the MX record on the inbound domain.
+**Dashboard:** left menu → **Email → Domains** → your `dicebastion.com` domain →
+**Manage** → scroll to **Inbound Routing** → **Add an Inbound Route**. Give it a
+name, set the inbound address to the custom subdomain `in.dicebastion.com`
+(tick "Inbound domain forwarding"; the MX record from step 1 is what MailerSend
+checks), add a catch filter `catch_recipient` = `equal` =
+`wouiy5y2u35ygn23857hnt2378n2378` (the **local part only**), and add a forward of
+type **webhook** with the endpoint URL below. Attachments are included by
+default (`include_attachments` defaults to `true`).
+
+**Or via API** — `POST https://api.mailersend.com/v1/inbound` with a MailerSend
+API token (domain_id = your dicebastion.com domain ID from `GET /v1/domains`):
+
+```json
+{
+  "domain_id": "<your dicebastion.com domain id>",
+  "name": "cards smart mailbox",
+  "domain_enabled": true,
+  "inbound_domain": "in.dicebastion.com",
+  "inbound_priority": 100,
+  "catch_filter": {
+    "type": "catch_recipient",
+    "filters": [{ "comparer": "equal", "value": "wouiy5y2u35ygn23857hnt2378n2378" }]
+  },
+  "catch_type": "one",
+  "match_filter": { "type": "match_all" },
+  "include_attachments": true,
+  "forwards": [
+    { "type": "webhook", "value": "https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>" }
+  ]
+}
+```
+
+Notes straight from the API docs: `inbound_domain` must end with the sending
+domain name; when the forward type is `webhook`, MailerSend sends a test request
+(`{"type":"webhook.test",...}`) to the URL and requires a 2xx to save the route —
+the worker answers that ping with 200 automatically.
 
 ## 3. Zoho — make the exact @dicebastion.com address reach the subdomain
 

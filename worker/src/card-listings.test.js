@@ -323,6 +323,12 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     expect(res.status).toBe(401)
   })
 
+  test('answers the MailerSend webhook.test ping with 2xx (required to save the route)', async () => {
+    const res = await post(SECRET, { type: 'webhook.test', message: 'This is a ping test message', created_at: '2026-01-01T00:00:00Z' })
+    expect(res.status).toBe(200)
+    expect((await res.json()).ok).toBe(true)
+  })
+
   test('imports attachments from a MailerSend payload and audits the import', async () => {
     const res = await post(SECRET, payload())
     expect(res.status).toBe(200)
