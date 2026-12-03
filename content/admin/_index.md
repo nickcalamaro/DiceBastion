@@ -15,13 +15,13 @@ showDate: false
 <script src="/js/shopCategoryAdmin.js?v=20260817b"></script>
 <script src="/js/shopProductAdmin.js?v=20261002a"></script>
 <script src="/js/shopFeaturedAdmin.js?v=20261125a"></script>
-<script src="/js/shopPosAdmin.js?v=20261204a"></script>
+<script src="/js/shopPosAdmin.js?v=20261205a"></script>
 <script src="/js/eventPosAdmin.js?v=20261109a"></script>
 <script src="/js/shopFinanceAdmin.js?v=20261201c"></script>
 <script src="/js/shopInvoiceImportAdmin.js?v=20261111e"></script>
 <script src="/js/shopPreInvoiceAdmin.js?v=20261127a"></script>
-<script src="/js/buybackAdmin.js?v=20261122c"></script>
-<script src="/js/cardListingsAdmin.js?v=20261203a"></script>
+<script src="/js/buybackAdmin.js?v=20261205a"></script>
+<script src="/js/cardListingsAdmin.js?v=20261205a"></script>
 <script src="/js/richTextEditor.js"></script>
 
 <!-- Cropper.js for image cropping -->

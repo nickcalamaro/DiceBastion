@@ -11402,7 +11402,8 @@ app.post('/admin/orders/:id/pay-later', requireAdmin, async (c) => {
 })
 
 /**
- * Record an in-person shop sale (cash, bank transfer, or pay later).
+ * Record an in-person shop sale (cash, bank transfer, pay later, or cardmarket
+ * sale for card-only carts).
  * POST /admin/shop/pos-sale
  */
 app.post('/admin/shop/pos-sale', requireAdmin, async (c) => {
