@@ -507,6 +507,34 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     expect((await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: fd })).status).toBe(403)
   })
 
+  test('imports a CSV from data.raw when the attachments array is empty (include_attachments=false)', async () => {
+    const raw = [
+      'From: Jen <jen@dicebastion.com>',
+      'To: cards@inbound.dicebastion.com',
+      'Subject: cards',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="BB"',
+      '',
+      '--BB',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      'see attached',
+      '--BB',
+      'Content-Type: text/comma-separated-values; name="export.csv"',
+      'Content-Disposition: attachment; filename="export.csv"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(csv, 'utf8').toString('base64'),
+      '--BB--'
+    ].join('\r\n')
+    const res = await post(SECRET, payload({ attachments: [], raw }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    expect(await env.DB.prepare(`SELECT id FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()).toBeTruthy()
+  })
+
   test('imports a CSV sniffed from a mislabelled attachment (text/plain .txt)', async () => {
     const res = await post(SECRET, payload({
       attachments: [{ name: 'manabox-export.txt', type: 'text/plain', content: Buffer.from(csv, 'utf8').toString('base64') }]
