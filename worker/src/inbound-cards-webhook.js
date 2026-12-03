@@ -72,6 +72,61 @@ function firstEmail(value) {
   return ''
 }
 
+function bytesToBase64(bytes) {
+  let bin = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK))
+  }
+  return btoa(bin)
+}
+
+/** Convert a multipart/form-data inbound POST (Mailgun route / SendGrid
+ *  Inbound Parse style) into the same shape partsFromPayload expects:
+ *  file fields -> attachments (base64 content), raw/body-mime -> data.raw. */
+async function multipartToPayload(req) {
+  let fd
+  try {
+    fd = await req.formData()
+  } catch (_) {
+    return null
+  }
+  const get = k => {
+    const v = fd.get(k)
+    return typeof v === 'string' ? v : ''
+  }
+  const attachments = []
+  for (const [key, val] of fd.entries()) {
+    if (val && typeof val === 'object' && typeof val.arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await val.arrayBuffer())
+      attachments.push({
+        name: val.name || key,
+        type: val.type || 'application/octet-stream',
+        content: bytesToBase64(bytes)
+      })
+    }
+  }
+  const raw = get('raw') || get('body-mime') || get('message')
+  const fromRaw = get('from') || get('sender')
+  const fromEmail = (fromRaw.match(/[\w.+-]+@[\w.-]+/) || [fromRaw])[0]
+  const toRaw = get('recipient') || get('to')
+  const toEmail = (toRaw.match(/[\w.+-]+@[\w.-]+/) || [toRaw])[0]
+  return {
+    type: 'inbound.message',
+    data: {
+      object: 'message',
+      from: { email: fromEmail },
+      sender: { email: fromEmail },
+      recipients: { to: { data: [{ email: toEmail }] } },
+      rcptTo: [{ email: toEmail }],
+      subject: get('subject'),
+      text: get('stripped-text') || get('text') || get('body-plain'),
+      raw: raw || undefined,
+      attachments
+    }
+  }
+}
+
 async function partsFromPayload(data) {
   const attachments = data.attachments || (data.email && data.email.attachments) || []
   // Accept .csv names, csv MIME types, zips containing a CSV, and any attachment
@@ -101,22 +156,37 @@ export function registerInboundCardsWebhook(app) {
     if (!expected || !secretMatches(c.req.param('secret'), expected)) {
       return c.json({ error: 'unauthorized' }, 401)
     }
-    const rawBody = await c.req.text()
-    let body
-    try {
-      body = JSON.parse(rawBody)
-    } catch (_) {
-      return c.json({ error: 'bad_json' }, 400)
-    }
-    if (!body || typeof body !== 'object') return c.json({ error: 'bad_json' }, 400)
 
-    // If the route's forward signing secret is configured, require a valid
-    // MailerSend "Signature" header (HMAC-SHA256 hex over the raw body).
-    const forwardSecret = String(c.env.CARDS_INBOUND_FORWARD_SECRET || '')
-    if (forwardSecret) {
-      const isTestPing = body.type === 'webhook.test'
-      const ok = await signatureOk(rawBody, c.req.header('Signature') || '', forwardSecret, isTestPing)
-      if (!ok) return c.json({ error: 'bad_signature' }, 401)
+    // Two ingress shapes are accepted at this URL:
+    // 1. MailerSend inbound routes: JSON body + "Signature" HMAC header.
+    // 2. Raw-MIME inbound providers that POST multipart/form-data (Mailgun
+    //    routes, SendGrid Inbound Parse): file parts become attachments, the
+    //    "raw"/"body-mime" field becomes data.raw. These providers cannot
+    //    HMAC-sign the way MailerSend does, so for them the unguessable URL
+    //    secret + sender whitelist are the gate (a provider signing key can
+    //    be layered on later if needed).
+    const contentType = c.req.header('Content-Type') || ''
+    let body
+    if (contentType.includes('multipart/form-data')) {
+      body = await multipartToPayload(c.req)
+      if (!body) return c.json({ error: 'bad_multipart' }, 400)
+    } else {
+      const rawBody = await c.req.text()
+      try {
+        body = JSON.parse(rawBody)
+      } catch (_) {
+        return c.json({ error: 'bad_json' }, 400)
+      }
+      if (!body || typeof body !== 'object') return c.json({ error: 'bad_json' }, 400)
+
+      // If the route's forward signing secret is configured, require a valid
+      // MailerSend "Signature" header (HMAC-SHA256 hex over the raw body).
+      const forwardSecret = String(c.env.CARDS_INBOUND_FORWARD_SECRET || '')
+      if (forwardSecret) {
+        const isTestPing = body.type === 'webhook.test'
+        const ok = await signatureOk(rawBody, c.req.header('Signature') || '', forwardSecret, isTestPing)
+        if (!ok) return c.json({ error: 'bad_signature' }, 401)
+      }
     }
 
     // MailerSend validates the webhook URL with a test ping before saving the

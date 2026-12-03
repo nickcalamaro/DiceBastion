@@ -452,6 +452,61 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     expect(audit.file_names).toContain('message-body.csv')
   })
 
+  test('accepts a multipart/form-data POST (Mailgun/SendGrid style) with a text/comma-separated-values file part and no Signature header', async () => {
+    const fd = new FormData()
+    fd.append('recipient', 'cards@inbound.dicebastion.com')
+    fd.append('sender', 'jen@dicebastion.com')
+    fd.append('from', 'Jen <jen@dicebastion.com>')
+    fd.append('subject', 'cards for sale')
+    fd.append('attachment-1', new Blob([csv], { type: 'text/comma-separated-values' }), 'manabox export.csv')
+    const res = await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: fd })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+    expect(await env.DB.prepare(`SELECT id FROM card_listings WHERE name = 'Smaug the Magnificent'`).first()).toBeTruthy()
+  })
+
+  test('accepts a multipart POST carrying only the raw MIME (raw field), parsing the attachment out of it', async () => {
+    const raw = [
+      'From: Jen <jen@dicebastion.com>',
+      'To: cards@inbound.dicebastion.com',
+      'Subject: cards',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="BB"',
+      '',
+      '--BB',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      'see attached',
+      '--BB',
+      'Content-Type: text/comma-separated-values; name="export.csv"',
+      'Content-Disposition: attachment; filename="export.csv"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(csv, 'utf8').toString('base64'),
+      '--BB--'
+    ].join('\r\n')
+    const fd = new FormData()
+    fd.append('recipient', 'cards@inbound.dicebastion.com')
+    fd.append('from', 'jen@dicebastion.com')
+    fd.append('subject', 'cards')
+    fd.append('raw', raw)
+    const res = await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: fd })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.ok).toBe(true)
+    expect(body.rows_upserted).toBe(1)
+  })
+
+  test('multipart POSTs still require the URL secret and the sender whitelist', async () => {
+    const fd = new FormData()
+    fd.append('from', 'attacker@example.com')
+    fd.append('attachment-1', new Blob([csv], { type: 'text/csv' }), 'x.csv')
+    expect((await SELF.fetch(`https://localhost/inbound/cards/wrong-secret`, { method: 'POST', body: fd })).status).toBe(401)
+    expect((await SELF.fetch(`https://localhost/inbound/cards/${SECRET}`, { method: 'POST', body: fd })).status).toBe(403)
+  })
+
   test('imports a CSV sniffed from a mislabelled attachment (text/plain .txt)', async () => {
     const res = await post(SECRET, payload({
       attachments: [{ name: 'manabox-export.txt', type: 'text/plain', content: Buffer.from(csv, 'utf8').toString('base64') }]

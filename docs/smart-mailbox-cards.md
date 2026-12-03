@@ -74,6 +74,39 @@ domain name; when the forward type is `webhook`, MailerSend sends a test request
 (`{"type":"webhook.test",...}`) to the URL and requires a 2xx to save the route —
 the worker answers that ping with 200 automatically.
 
+### 2b. Skipping MailerSend — raw-MIME inbound providers (Mailgun / SendGrid)
+
+Cloudflare Email Routing/Email Workers **cannot** be used on this zone: it is
+zone-level, onboarding fails with error 2008 while the apex MX is Zoho, and
+subdomain-only routing requires Enterprise. So "email straight to the Worker"
+on this zone means a different inbound provider on the `inbound.` subdomain —
+one that forwards the raw MIME / attachments of **any** type (MailerSend
+rejects some attachment MIME types at the route, e.g. Gmail's
+`text/comma-separated-values`).
+
+The worker's webhook URL accepts those providers directly — point the same URL
+at them and POST multipart/form-data (no `Signature` header needed; the
+unguessable path secret + sender whitelist still gate access):
+
+- **Mailgun**: Routes → add route, expression `match_recipient(".*@inbound.dicebastion.com")`
+  → forward to `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`.
+  Point the subdomain's MX at Mailgun (`mxa.mailgun.org` / `mxb.mailgun.org`)
+  instead of MailerSend, SPF `include:mailgun.org`. The worker reads the
+  `body-mime`/`raw` field and the `attachment-N` file parts.
+- **SendGrid Inbound Parse**: point the subdomain MX at SendGrid
+  (`mx.sendgrid.net`), add an Inbound Parse URL = the webhook URL above, and
+  tick "POST the raw, full MIME message" so the `raw` field is included. The
+  worker reads `raw` plus file parts.
+
+The worker parses raw MIME with postal-mime and sniffs attachment content, so
+the CSV is found regardless of its MIME type or filename (`.zip` archives are
+unpacked too). Verified live against the deployed worker with a
+`text/comma-separated-values` multipart file part.
+
+If the sending service can speak HTTPS at all, the simplest option of all is
+no email: `POST https://dicebastion.com/api/admin/cards/import` with
+`X-Admin-Key` and the CSV as the body.
+
 ## 3. Zoho — make the exact @dicebastion.com address reach the subdomain
 
 1. Zoho Mail admin: add `cards` as an alias on the
