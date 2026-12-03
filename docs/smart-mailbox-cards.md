@@ -92,7 +92,8 @@ the worker answers that ping with 200 automatically.
 ```bash
 cd worker
 wrangler secret put CARDS_INBOUND_WEBHOOK_SECRET   # the long random URL secret
-wrangler secret put CARDS_INBOUND_ALLOWED_SENDERS   # e.g. jen@dicebastion.com,ncalamaro@gmail.com
+wrangler secret put CARDS_INBOUND_FORWARD_SECRET   # the inbound route's MailerSend signing secret (Signature header check)
+wrangler secret put CARDS_INBOUND_ALLOWED_SENDERS   # fallback allowlist if the DB table is empty; DB whitelist is the source of truth
 # optional pricing defaults:
 # wrangler secret put CARD_LISTINGS_GBP_PER_EUR     # default 0.85
 # wrangler secret put CARD_LISTINGS_MARKUP_PERCENT  # default 0 (e.g. 20 for +20%)
@@ -132,10 +133,16 @@ EUR files) plus `CARD_LISTINGS_MARKUP_PERCENT`; other currencies list as
 
 Two independent layers; both must pass:
 
-1. **URL/recipient secret** — the webhook URL contains a long random secret
-   (`CARDS_INBOUND_WEBHOOK_SECRET`, compared in constant time; 401 without it),
-   and the email ingress only accepts mail to the configured recipient address.
-   Rotate by changing the secret and the MailerSend route URL.
+1. **URL/recipient secret + MailerSend signature** — the webhook URL contains a
+   long random secret (`CARDS_INBOUND_WEBHOOK_SECRET`, compared in constant
+   time; 401 without it), and the email ingress only accepts mail to the
+   configured recipient address. Additionally, if `CARDS_INBOUND_FORWARD_SECRET`
+   is set to the inbound route's MailerSend signing secret, every POST must
+   carry a valid `Signature` header (HMAC-SHA256 hex over the raw body, per
+   <https://developers.mailersend.com/api/v1/webhooks>); MailerSend's save-time
+   `webhook.test` ping is signed with the fixed test secret
+   `test_Am3L1GuOIc4blLUuHqAPxxwkZaJyEk8G` and is accepted as such. Rotate the
+   URL secret by changing the secret and the MailerSend route URL.
 2. **Sender whitelist in the database** (`card_listing_senders`, migration
    0028, seeded with `ncalamaro@gmail.com`). If the table has any active rows,
    only those senders may import (403 / bounce otherwise). If the table is

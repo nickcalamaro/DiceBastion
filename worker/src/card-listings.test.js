@@ -366,12 +366,21 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
     }
   }
 
-  function post(secret, body) {
-    return SELF.fetch(`https://localhost/inbound/cards/${secret}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    })
+  const FWD_SECRET = 'fwd-test-secret'
+  const TEST_PING_SECRET = 'test_Am3L1GuOIc4blLUuHqAPxxwkZaJyEk8G'
+
+  async function sign(rawBody, secret) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(rawBody))
+    return Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2, '0')).join('')
+  }
+
+  async function post(secret, body, opts = {}) {
+    const raw = JSON.stringify(body)
+    const headers = { 'Content-Type': 'application/json' }
+    if (opts.signWith !== null) headers['Signature'] = await sign(raw, opts.signWith || FWD_SECRET)
+    if (opts.rawSignature) headers['Signature'] = opts.rawSignature
+    return SELF.fetch(`https://localhost/inbound/cards/${secret}`, { method: 'POST', headers, body: raw })
   }
 
   test('rejects a wrong secret', async () => {
@@ -380,9 +389,20 @@ describe('MailerSend inbound webhook POST /inbound/cards/:secret', () => {
   })
 
   test('answers the MailerSend webhook.test ping with 2xx (required to save the route)', async () => {
-    const res = await post(SECRET, { type: 'webhook.test', message: 'This is a ping test message', created_at: '2026-01-01T00:00:00Z' })
-    expect(res.status).toBe(200)
-    expect((await res.json()).ok).toBe(true)
+    const ping = { type: 'webhook.test', message: 'This is a ping test message', created_at: '2026-01-01T00:00:00Z' }
+    // ping signed with the route's forward secret
+    expect((await post(SECRET, ping)).status).toBe(200)
+    // ping signed with MailerSend's fixed test secret
+    expect((await post(SECRET, ping, { signWith: TEST_PING_SECRET })).status).toBe(200)
+    expect((await (await post(SECRET, ping)).json()).ok).toBe(true)
+  })
+
+  test('rejects a bad or missing Signature header when the forward secret is set', async () => {
+    const body = payload()
+    expect((await post(SECRET, body, { rawSignature: 'deadbeef' })).status).toBe(401)
+    expect((await post(SECRET, body, { signWith: null })).status).toBe(401)
+    // wrong secret path still 401s before signature check
+    expect((await post('wrong-secret', body)).status).toBe(401)
   })
 
   test('imports attachments from a MailerSend payload and audits the import', async () => {

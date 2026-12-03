@@ -25,6 +25,30 @@ function secretMatches(provided, expected) {
   return diff === 0
 }
 
+/** HMAC-SHA256 hex of `text` keyed by `secret` (MailerSend "Signature" header scheme). */
+async function hmacSha256Hex(secret, text) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Per developers.mailersend.com/api/v1/email/inbound, the save-time test ping is
+// signed with this fixed test secret instead of the route's forward secret.
+const MAILERSEND_TEST_SIGNING_SECRET = 'test_Am3L1GuOIc4blLUuHqAPxxwkZaJyEk8G'
+
+async function signatureOk(rawBody, signature, forwardSecret, isTestPing) {
+  if (!signature) return false
+  if (secretMatches(await hmacSha256Hex(forwardSecret, rawBody), signature)) return true
+  if (isTestPing) return secretMatches(await hmacSha256Hex(MAILERSEND_TEST_SIGNING_SECRET, rawBody), signature)
+  return false
+}
+
 function decodeBase64ToText(value) {
   const s = String(value || '').replace(/\s+/g, '')
   // Tolerate payloads that already carry plain text rather than base64
@@ -78,8 +102,23 @@ export function registerInboundCardsWebhook(app) {
     if (!expected || !secretMatches(c.req.param('secret'), expected)) {
       return c.json({ error: 'unauthorized' }, 401)
     }
-    const body = await c.req.json().catch(() => null)
+    const rawBody = await c.req.text()
+    let body
+    try {
+      body = JSON.parse(rawBody)
+    } catch (_) {
+      return c.json({ error: 'bad_json' }, 400)
+    }
     if (!body || typeof body !== 'object') return c.json({ error: 'bad_json' }, 400)
+
+    // If the route's forward signing secret is configured, require a valid
+    // MailerSend "Signature" header (HMAC-SHA256 hex over the raw body).
+    const forwardSecret = String(c.env.CARDS_INBOUND_FORWARD_SECRET || '')
+    if (forwardSecret) {
+      const isTestPing = body.type === 'webhook.test'
+      const ok = await signatureOk(rawBody, c.req.header('Signature') || '', forwardSecret, isTestPing)
+      if (!ok) return c.json({ error: 'bad_signature' }, 401)
+    }
 
     // MailerSend validates the webhook URL with a test ping before saving the
     // route; it must return 2xx (see developers.mailersend.com/api/v1/email/inbound)

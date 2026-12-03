@@ -17,6 +17,7 @@ export default defineWorkersConfig({
           bindings: {
             CARDS_INBOUND_WEBHOOK_SECRET: 'whsec-test-secret',
             CARDS_INBOUND_ALLOWED_SENDERS: 'jen@dicebastion.com',
+            CARDS_INBOUND_FORWARD_SECRET: 'fwd-test-secret',
             ADMIN_KEY: 'test-admin-key'
           },
           // Mock the PAYMENTS service binding for tests
