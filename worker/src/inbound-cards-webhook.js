@@ -90,7 +90,7 @@ export function registerInboundCardsWebhook(app) {
     const to = String(firstEmail(data.recipients?.to) || (data.rcptTo?.[0]?.email || '') || '').trim().toLowerCase()
     const subject = String(data.subject || '')
 
-    if (!senderAllowed(c.env, from)) {
+    if (!(await senderAllowed(c.env, from))) {
       return c.json({ error: 'sender_not_allowed' }, 403)
     }
 

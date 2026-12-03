@@ -657,3 +657,21 @@ CREATE TABLE card_listing_imports (      -- audit trail per smart-mailbox/admin 
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 ```
+
+### Smart-mailbox sender whitelist
+
+Migration: `worker/migrations/0028_card_listing_senders.sql`.
+
+Senders allowed to import card listings via the smart mailbox (email handler or
+MailerSend webhook). Admin-managed only (`/api/admin/cards/senders*`), seeded
+with the owner address. If any active row exists, only those senders may import.
+
+```sql
+CREATE TABLE card_listing_senders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  added_by TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```

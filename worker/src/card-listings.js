@@ -468,6 +468,52 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
     }
   })
 
+  // Admin: sender whitelist for the smart mailbox (never exposed publicly)
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+  app.get('/admin/cards/senders', requireAdmin, async (c) => {
+    try {
+      const { results } = await c.env.DB.prepare(
+        'SELECT id, email, is_active, added_by, created_at FROM card_listing_senders ORDER BY id ASC'
+      ).all()
+      return c.json({ senders: results || [] })
+    } catch (e) {
+      console.error('[admin/cards/senders]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  app.post('/admin/cards/senders', requireAdmin, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}))
+      const email = String(body.email || '').trim().toLowerCase()
+      if (!EMAIL_RE.test(email) || email.length > 254) return c.json({ error: 'invalid_email' }, 400)
+      const adminUser = c.get('adminUser') || {}
+      await c.env.DB.prepare(`
+        INSERT INTO card_listing_senders (email, added_by) VALUES (?, ?)
+        ON CONFLICT(email) DO UPDATE SET is_active = 1
+      `).bind(email, adminUser.email || 'admin').run()
+      const row = await c.env.DB.prepare('SELECT * FROM card_listing_senders WHERE email = ?').bind(email).first()
+      return c.json({ sender: row }, 201)
+    } catch (e) {
+      console.error('[admin/cards/senders POST]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  app.delete('/admin/cards/senders/:id', requireAdmin, async (c) => {
+    try {
+      const id = Number(c.req.param('id'))
+      if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'bad_id' }, 400)
+      const res = await c.env.DB.prepare('DELETE FROM card_listing_senders WHERE id = ?').bind(id).run()
+      if (!res.meta?.changes) return c.json({ error: 'not_found' }, 404)
+      return c.json({ ok: true })
+    } catch (e) {
+      console.error('[admin/cards/senders DELETE]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
   // Admin: import audit log
   app.get('/admin/cards/imports', requireAdmin, async (c) => {
     try {

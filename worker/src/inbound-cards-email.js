@@ -29,9 +29,29 @@ export function inboundAllowedSenders(env) {
     .filter(Boolean)
 }
 
-export function senderAllowed(env, from) {
+/**
+ * Sender gate for the smart mailbox. Source of truth is the
+ * card_listing_senders table (managed via admin endpoints): if it has any
+ * active rows, only those senders are allowed. Otherwise fall back to the
+ * CARDS_INBOUND_ALLOWED_SENDERS env var. With neither configured, fail closed.
+ */
+export async function senderAllowed(env, from) {
+  const email = String(from || '').trim().toLowerCase()
+  if (!email) return false
+  try {
+    const count = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM card_listing_senders WHERE is_active = 1'
+    ).first()
+    if (count && Number(count.n) > 0) {
+      const hit = await env.DB.prepare(
+        'SELECT 1 AS ok FROM card_listing_senders WHERE is_active = 1 AND lower(email) = ? LIMIT 1'
+      ).bind(email).first()
+      return !!hit
+    }
+  } catch (_) { /* table not migrated yet — fall through to env var */ }
   const allowed = inboundAllowedSenders(env)
-  return !allowed.length || allowed.includes(String(from || '').trim().toLowerCase())
+  if (allowed.length) return allowed.includes(email)
+  return false
 }
 
 /** Minimal MailerSend send for replies/notifications (skips without API key). */
@@ -122,7 +142,7 @@ export async function handleInboundCardsEmail(message, env, ctx) {
     message.setReject('Unknown recipient')
     return
   }
-  if (!senderAllowed(env, from)) {
+  if (!(await senderAllowed(env, from))) {
     message.setReject('Sender not allowed')
     return
   }

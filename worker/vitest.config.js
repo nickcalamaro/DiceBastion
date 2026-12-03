@@ -16,7 +16,8 @@ export default defineWorkersConfig({
           // Test-only bindings for the smart-mailbox webhook/email auth
           bindings: {
             CARDS_INBOUND_WEBHOOK_SECRET: 'whsec-test-secret',
-            CARDS_INBOUND_ALLOWED_SENDERS: 'jen@dicebastion.com'
+            CARDS_INBOUND_ALLOWED_SENDERS: 'jen@dicebastion.com',
+            ADMIN_KEY: 'test-admin-key'
           },
           // Mock the PAYMENTS service binding for tests
           serviceBindings: {

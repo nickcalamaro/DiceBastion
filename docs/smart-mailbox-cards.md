@@ -128,14 +128,49 @@ ask price = purchase price converted to GBP (`CARD_LISTINGS_GBP_PER_EUR` for
 EUR files) plus `CARD_LISTINGS_MARKUP_PERCENT`; other currencies list as
 "Price on request". A price you edit in admin is locked and survives imports.
 
-## Security model
+## Security model (hardened)
 
-- The webhook URL contains a long random secret (`CARDS_INBOUND_WEBHOOK_SECRET`,
-  compared in constant time); without it the endpoint 401s. Rotate by changing
-  both the secret and the MailerSend route URL.
-- `CARDS_INBOUND_ALLOWED_SENDERS` (recommended) restricts which sender addresses
-  may post (403 otherwise).
-- Every import (success or failure) is recorded in `card_listing_imports`.
+Two independent layers; both must pass:
+
+1. **URL/recipient secret** — the webhook URL contains a long random secret
+   (`CARDS_INBOUND_WEBHOOK_SECRET`, compared in constant time; 401 without it),
+   and the email ingress only accepts mail to the secret recipient address.
+   Rotate by changing the secret and the MailerSend route URL.
+2. **Sender whitelist in the database** (`card_listing_senders`, migration
+   0028, seeded with `ncalamaro@gmail.com`). If the table has any active rows,
+   only those senders may import (403 / bounce otherwise). If the table is
+   empty, the `CARDS_INBOUND_ALLOWED_SENDERS` env var is the fallback; with
+   neither configured the endpoint fails closed. Manage it via admin-only
+   endpoints — the list is never exposed publicly:
+
+   - `GET /admin/cards/senders` — list whitelisted senders
+   - `POST /admin/cards/senders` `{"email": "..."}` — add/reactivate (201)
+   - `DELETE /admin/cards/senders/:id` — remove
+
+   Admin auth is the usual `X-Admin-Key` or admin session. Sender matching is
+   case-insensitive on the full address.
+
+Every import (success or failure) is recorded in `card_listing_imports`.
+
+## Simple setup guide (email sending)
+
+1. DNS is already done: `in.dicebastion.com` MX → `inbound.mailersend.net`,
+   SPF `include:_spf.mailersend.net`. Apex stays on Zoho.
+2. MailerSend: Email → Domains → dicebastion.com → Manage → Inbound Routing →
+   Add an Inbound Route. Inbound domain `in.dicebastion.com`; catch filter
+   `catch_recipient` = `equal` = `wouiy5y2u35ygn23857hnt2378n2378` (local part
+   only); match `match_all`; forward `webhook` →
+   `https://dicebastion.com/api/inbound/cards/<CARDS_INBOUND_WEBHOOK_SECRET>`.
+   Attachments are included by default. The endpoint must answer MailerSend's
+   `webhook.test` ping with 2xx — it does.
+3. Zoho: alias `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com` on your
+   mailbox + filter forwarding it to
+   `wouiy5y2u35ygn23857hnt2378n2378@in.dicebastion.com`.
+4. Worker: secrets set, migrations 0027 + 0028 applied, deployed.
+5. Send: email a ManaBox CSV export as an attachment to
+   `wouiy5y2u35ygn23857hnt2378n2378@dicebastion.com` from a whitelisted
+   address. You get a confirmation email; cards appear on
+   https://shop.dicebastion.com/cards/. Manage the whitelist in the admin.
 
 ## HTTP endpoints
 
@@ -148,6 +183,9 @@ EUR files) plus `CARD_LISTINGS_MARKUP_PERCENT`; other currencies list as
 | DELETE | `/admin/cards/listings/:id` | admin | Remove a listing |
 | POST | `/admin/cards/import` | admin | Manual CSV import (`text/csv` or `{"csv": ...}`) |
 | GET | `/admin/cards/imports` | admin | Import audit log |
+| GET | `/admin/cards/senders` | admin | List smart-mailbox sender whitelist |
+| POST | `/admin/cards/senders` | admin | Add sender `{"email": "..."}` |
+| DELETE | `/admin/cards/senders/:id` | admin | Remove sender |
 
 Admin auth is the usual `X-Admin-Key` header or admin session.
 

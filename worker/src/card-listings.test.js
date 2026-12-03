@@ -8,7 +8,7 @@ import {
   defaultAskPricePence,
   LISTINGS_MAX_ROWS
 } from './card-listings.js'
-import { handleInboundCardsEmail, inboundCardsAddress } from './inbound-cards-email.js'
+import { handleInboundCardsEmail, inboundCardsAddress, senderAllowed } from './inbound-cards-email.js'
 
 const SAMPLE_CSV = [
   'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Signed,Condition,Language,Proxy,Purchase price currency,Added',
@@ -66,6 +66,17 @@ async function setup() {
     INSERT OR REPLACE INTO mtg_printings (scryfall_id, oracle_id, name, name_key, set_code, image_url)
     VALUES ('f5dd0247-f6a0-4f1d-ac27-a49a7e022e5b', 'o1', 'Waste Not', 'waste not', 'WOT', 'https://cards.example/waste-not.png')
   `).run()
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS card_listing_senders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      added_by TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )
+  `).run()
+  await env.DB.prepare(`INSERT OR IGNORE INTO card_listing_senders (email, added_by) VALUES ('ncalamaro@gmail.com', 'seed')`).run()
+  await env.DB.prepare(`INSERT OR IGNORE INTO card_listing_senders (email, added_by) VALUES ('jen@dicebastion.com', 'test')`).run()
 }
 
 function testEnv(overrides = {}) {
@@ -289,6 +300,51 @@ describe('recordImport/updateImport', () => {
 describe('inboundCardsAddress', () => {
   test('normalizes to lowercase trimmed', () => {
     expect(inboundCardsAddress({ CARDS_INBOUND_ADDRESS: '  Foo@Bar.COM ' })).toBe('foo@bar.com')
+  })
+})
+
+describe('senderAllowed (DB whitelist)', () => {
+  test('allows whitelisted senders, denies others, case-insensitive', async () => {
+    expect(await senderAllowed(env, 'ncalamaro@gmail.com')).toBe(true)
+    expect(await senderAllowed(env, 'NCALAMARO@GMAIL.COM')).toBe(true)
+    expect(await senderAllowed(env, 'jen@dicebastion.com')).toBe(true)
+    expect(await senderAllowed(env, 'attacker@example.com')).toBe(false)
+    expect(await senderAllowed(env, '')).toBe(false)
+  })
+})
+
+describe('admin sender whitelist endpoints', () => {
+  const auth = { 'Content-Type': 'application/json', 'X-Admin-Key': 'test-admin-key' }
+
+  test('reject without admin key', async () => {
+    expect((await SELF.fetch('https://localhost/admin/cards/senders')).status).toBe(401)
+    // sanity: with the admin key the endpoint works
+    const ok = await SELF.fetch('https://localhost/admin/cards/senders', { method: 'POST', headers: auth, body: '{"email":"x@y.z"}' })
+    expect(ok.status).toBe(201)
+  })
+
+  test('list, add, delete a sender', async () => {
+    const list = await SELF.fetch('https://localhost/admin/cards/senders', { headers: auth })
+    const before = (await list.json()).senders
+    expect(before.some(s => s.email === 'ncalamaro@gmail.com')).toBe(true)
+
+    const add = await SELF.fetch('https://localhost/admin/cards/senders', {
+      method: 'POST', headers: auth, body: JSON.stringify({ email: 'New@Example.com' })
+    })
+    expect(add.status).toBe(201)
+    expect((await add.json()).sender.email).toBe('new@example.com')
+    expect(await senderAllowed(env, 'new@example.com')).toBe(true)
+
+    const bad = await SELF.fetch('https://localhost/admin/cards/senders', {
+      method: 'POST', headers: auth, body: JSON.stringify({ email: 'not-an-email' })
+    })
+    expect(bad.status).toBe(400)
+
+    const list2 = await (await SELF.fetch('https://localhost/admin/cards/senders', { headers: auth })).json()
+    const row = list2.senders.find(s => s.email === 'new@example.com')
+    const del = await SELF.fetch(`https://localhost/admin/cards/senders/${row.id}`, { method: 'DELETE', headers: auth })
+    expect(del.status).toBe(200)
+    expect(await senderAllowed(env, 'new@example.com')).toBe(false)
   })
 })
 
