@@ -1480,6 +1480,10 @@ No invoice yet? Add each item with its product name, EAN, stock quantity and cat
 </div>
 <div id="finance-bills-list" class="admin-mb-2"></div>
 
+<h3 id="admin-section-finance-owed" class="admin-section-heading">Owed to the owner</h3>
+<p class="admin-text-small admin-text-muted admin-mb-1">Invoices and expenses paid from the owner's account. Mark them paid back once DiceBastion's bank has reimbursed you; they then count as paid from the bank.</p>
+<div id="finance-owed-list" class="admin-mb-2"></div>
+
 <h3 id="admin-section-finance-expenses" class="admin-section-heading">Expenses</h3>
 <div class="admin-flex admin-mb-1">
 <button type="button" id="finance-expense-add" class="btn btn-primary">Add expense</button>

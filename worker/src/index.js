@@ -81,6 +81,8 @@ import {
   parseLedgerDate,
   parsePence,
   getBooksStartDate,
+  listOwedToOwner,
+  repayOwnerOwed,
   todayIso,
   cleanReceiptKey,
   EXPENSE_CATEGORIES,
@@ -7497,7 +7499,11 @@ const LEDGER_ERROR_STATUS = {
   zero_foreign_total: 400,
   allocation_failed: 400,
   missing_receipt: 400,
-  receipt_not_found: 404
+  receipt_not_found: 404,
+  invalid_kind: 400,
+  invalid_id: 400,
+  not_found: 404,
+  not_owed_to_owner: 409
 }
 
 function ledgerText(value, max) {
@@ -7869,6 +7875,28 @@ app.delete('/admin/finance/owner-movements/:id', requireAdmin, requireAccountsOw
     return c.json({ success: true })
   } catch (e) {
     console.error('[finance/owner-movements DELETE] ERROR:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+app.get('/admin/finance/owed-to-owner', requireAdmin, requireAccountsOwner, async c => {
+  try {
+    return c.json(await listOwedToOwner(c.env.DB))
+  } catch (e) {
+    console.error('[finance/owed-to-owner] ERROR:', e)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+/** Marks an owner-paid invoice or expense as repaid from the business bank. */
+app.post('/admin/finance/owed-to-owner/:kind/:id/repay', requireAdmin, requireAccountsOwner, async c => {
+  try {
+    const body = await c.req.json().catch(() => ({}))
+    const result = await repayOwnerOwed(c.env.DB, c.req.param('kind'), parseInt(c.req.param('id'), 10), body.paid_date)
+    if (result.error) return c.json(result, LEDGER_ERROR_STATUS[result.error] || 400)
+    return c.json(result)
+  } catch (e) {
+    console.error('[finance/owed-to-owner repay] ERROR:', e)
     return c.json({ error: 'internal_error' }, 500)
   }
 })

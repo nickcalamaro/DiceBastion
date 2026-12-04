@@ -45,7 +45,10 @@
     invalid_file: 'Choose a photo or PDF of the receipt.',
     unsupported_file: 'Receipts must be a JPEG, PNG, WEBP, GIF or PDF.',
     file_too_large: 'That receipt is larger than 8 MB.',
-    upload_failed: 'The receipt could not be uploaded.'
+    upload_failed: 'The receipt could not be uploaded.',
+    not_owed_to_owner: 'This is no longer owed to the owner.',
+    not_found: 'That invoice or expense no longer exists.',
+    invalid_kind: 'Unknown item kind.'
   };
 
   let opts = null;
@@ -54,6 +57,7 @@
   let bsData = null;
   let bills = [];
   let expenses = [];
+  let owedToOwner = null;
   let writeOffs = [];
   let sessions = [];
   let openSessionId = null;
@@ -645,6 +649,67 @@
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Owed to the owner
+  // -------------------------------------------------------------------------
+
+  async function loadOwedToOwner() {
+    const listEl = el('finance-owed-list');
+    if (!listEl) return;
+    try {
+      owedToOwner = await api('/admin/finance/owed-to-owner');
+      renderOwedToOwner();
+    } catch (e) {
+      listEl.innerHTML = '<p class="admin-text-muted">Could not load amounts owed to the owner. ' + esc(e.message) + '</p>';
+    }
+  }
+
+  function renderOwedToOwner() {
+    const d = owedToOwner || { items: [], total_pence: 0, invoice_pence: 0, expense_pence: 0 };
+    const rows = (d.items || []).map(function (item) {
+      const kindLabel = item.kind === 'invoice' ? 'Invoice' : 'Expense';
+      const detail = item.kind === 'invoice'
+        ? esc(item.label || '') + (item.reference ? ' <span class="admin-text-small admin-text-muted">' + esc(item.reference) + '</span>' : '')
+        : esc((EXPENSE_LABELS[item.category] || item.category || '') + (item.label ? ' - ' + item.label : ''));
+      return '<tr><td style="white-space: nowrap;">' + esc(formatDate(item.item_date)) + '</td>' +
+        '<td>' + kindLabel + '</td>' +
+        '<td>' + detail + '</td>' +
+        '<td style="' + NUM + '">' + esc(gbp(item.amount_pence)) + '</td>' +
+        '<td>' + esc('Owner\'s bank, ' + formatDate(item.paid_date)) + '</td>' +
+        '<td style="white-space: nowrap;">' + smallBtn('finance-owed-repay', item.id, 'Mark paid back', 'data-kind="' + esc(item.kind) + '"') + '</td></tr>';
+    }).join('');
+    const summary = (d.items && d.items.length)
+      ? '<p class="admin-text-small admin-mb-1">Total owed to the owner: <strong>' + esc(gbp(d.total_pence)) + '</strong>' +
+        ' <span class="admin-text-muted">(' + esc(gbp(d.invoice_pence)) + ' invoices, ' + esc(gbp(d.expense_pence)) + ' expenses)</span></p>'
+      : '';
+    el('finance-owed-list').innerHTML = summary + table(
+      [{ label: 'Date' }, { label: 'Kind' }, { label: 'Item' }, { label: 'Amount', num: true }, { label: 'Paid by' }, { label: '' }],
+      rows,
+      'Nothing owed to the owner. Invoices and expenses marked as paid from the owner\'s bank appear here.'
+    );
+  }
+
+  function openRepayOwed(item) {
+    if (!item) return;
+    Modal.form({
+      title: 'Mark as paid back',
+      submitText: 'Mark paid back',
+      size: 'sm',
+      formContent:
+        field('Paid back date', '<input type="date" name="paid_date" class="modal-form-input" required value="' + today() + '">',
+          'The invoice or expense is then counted as paid from DiceBastion\'s bank on this date.') +
+        '<p class="admin-text-small admin-text-muted">' + esc((item.kind === 'invoice' ? 'Invoice' : 'Expense') + ' - ' + (item.label || '') + ' - ' + gbp(item.amount_pence)) + '</p>',
+      onSubmit: async function (fd, modal) {
+        await api('/admin/finance/owed-to-owner/' + item.kind + '/' + item.id + '/repay', {
+          method: 'POST',
+          body: { paid_date: fd.get('paid_date') }
+        });
+        modal.close();
+        refreshAfterChange();
+      }
+    });
+  }
+
   function openMarkPaid(kind, row) {
     Modal.form({
       title: 'Mark as paid',
@@ -946,6 +1011,7 @@
     loadExpenses();
     loadLots();
     loadSessions();
+    loadOwedToOwner();
     if (openSessionId) loadSession(openSessionId);
     productChoices = null;
     if (opts.onStockChanged) opts.onStockChanged();
@@ -1472,7 +1538,12 @@
         }
         const id = btn.getAttribute('data-id');
         if (!id) return;
-        if (btn.classList.contains('finance-bill-pay')) openMarkPaid('bill', findById(bills, id));
+        if (btn.classList.contains('finance-owed-repay')) {
+          const kind = btn.getAttribute('data-kind');
+          const item = owedToOwner && (owedToOwner.items || []).find(function (x) { return String(x.id) === id && x.kind === kind; });
+          openRepayOwed(item);
+        }
+        else if (btn.classList.contains('finance-bill-pay')) openMarkPaid('bill', findById(bills, id));
         else if (btn.classList.contains('finance-bill-edit')) openBillForm(findById(bills, id));
         else if (btn.classList.contains('finance-expense-pay')) openMarkPaid('expense', findById(expenses, id));
         else if (btn.classList.contains('finance-expense-edit')) openExpenseForm(findById(expenses, id));
@@ -1517,6 +1588,7 @@
     loadExpenses();
     loadLots();
     loadSessions();
+    loadOwedToOwner();
   }
 
   global.ShopFinance = {

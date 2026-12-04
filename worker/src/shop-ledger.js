@@ -2041,3 +2041,62 @@ export async function buildBalanceSheet(db, asOf) {
     net_assets_pence: assetsPence - liabilitiesPence
   }
 }
+
+// ---------------------------------------------------------------------------
+// Owed to the owner
+// ---------------------------------------------------------------------------
+
+const OWED_TO_OWNER_TABLES = {
+  invoice: 'supplier_bills',
+  expense: 'business_expenses'
+}
+
+/**
+ * Invoices and expenses paid from the owner's own account that the business still owes.
+ * Repaying one moves it to the business bank (see repayOwnerOwed).
+ */
+export async function listOwedToOwner(db) {
+  await ensureLedgerSchema(db)
+  const { results: bills } = await db.prepare(`
+    SELECT id, 'invoice' AS kind, supplier AS label, reference, bill_date AS item_date,
+           total_pence AS amount_pence, paid_date, paid_from
+    FROM supplier_bills
+    WHERE paid_from = 'owner'
+    ORDER BY bill_date, id
+  `).all()
+  const { results: expenses } = await db.prepare(`
+    SELECT id, 'expense' AS kind, COALESCE(NULLIF(description, ''), category) AS label, category, NULL AS reference,
+           expense_date AS item_date, amount_pence, paid_date, paid_from
+    FROM business_expenses
+    WHERE paid_from = 'owner'
+    ORDER BY expense_date, id
+  `).all()
+  const items = [...(bills || []), ...(expenses || [])]
+    .sort((a, b) => String(a.item_date).localeCompare(String(b.item_date)) || a.kind.localeCompare(b.kind) || a.id - b.id)
+  const invoicePence = (bills || []).reduce((s, b) => s + (Number(b.amount_pence) || 0), 0)
+  const expensePence = (expenses || []).reduce((s, e) => s + (Number(e.amount_pence) || 0), 0)
+  return {
+    items,
+    total_pence: invoicePence + expensePence,
+    invoice_pence: invoicePence,
+    expense_pence: expensePence
+  }
+}
+
+/**
+ * Marks an owner-paid invoice or expense as repaid from the business bank:
+ * paid_from becomes 'bank' and paid_date becomes the repayment date.
+ */
+export async function repayOwnerOwed(db, kind, id, paidDate) {
+  await ensureLedgerSchema(db)
+  const table = OWED_TO_OWNER_TABLES[kind]
+  if (!table) return { error: 'invalid_kind' }
+  const rowId = parseInt(id, 10)
+  if (!rowId || rowId <= 0) return { error: 'invalid_id' }
+  const date = parseLedgerDate(paidDate) || todayIso()
+  const row = await db.prepare(`SELECT id, paid_from FROM ${table} WHERE id = ?`).bind(rowId).first()
+  if (!row) return { error: 'not_found' }
+  if (row.paid_from !== 'owner') return { error: 'not_owed_to_owner' }
+  await db.prepare(`UPDATE ${table} SET paid_from = 'bank', paid_date = ? WHERE id = ?`).bind(date, rowId).run()
+  return { success: true, kind, id: rowId, paid_from: 'bank', paid_date: date }
+}
