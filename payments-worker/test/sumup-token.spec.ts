@@ -137,6 +137,23 @@ describe('sumupToken refresh-token rotation', () => {
 		expect(db.store.get('sumup_refresh_token')).toBe('R-next')
 	})
 
+	it('falls back to the static secret on 401 "Expired refresh token" when the D1-stored token is stale', async () => {
+		const db = makeFakeDb()
+		db.store.set('sumup_refresh_token', 'R-stale-d1') // stale entry takes precedence initially
+		const env = makeEnv(db, 'R-fresh-secret')
+		const { calls } = mockSumUpTokenEndpoint((call, i) => {
+			if (i === 0) return [401, { error: 'invalid_grant', error_description: 'Expired refresh token.' }]
+			return [200, { access_token: 'A-ok', token_type: 'Bearer', expires_in: 3600, scope: 'payments', refresh_token: 'R-next' }]
+		})
+
+		const mod = await importFresh()
+		const t = await mod.sumupToken(env, 'payments')
+		expect(t.access_token).toBe('A-ok')
+		expect(calls[0].refreshToken).toBe('R-stale-d1') // D1 entry tried first
+		expect(calls[1].refreshToken).toBe('R-fresh-secret') // then the secret
+		expect(db.store.get('sumup_refresh_token')).toBe('R-next')
+	})
+
 	it('throws a clear re-auth error when the refresh token is rejected and nothing is stored', async () => {
 		const db = makeFakeDb()
 		const env = makeEnv(db)

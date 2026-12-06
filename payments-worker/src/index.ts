@@ -190,26 +190,48 @@ export async function sumupToken(env: Bindings, scopes: string): Promise<SumUpTo
 			let refreshToken = await getStoredRefreshToken(env)
 			if (!refreshToken) refreshToken = env.SUMUP_REFRESH_TOKEN || null
 
-			let json: SumUpTokenResponse
+			const isInvalidGrant = (e: any) =>
+				(e?.status === 400 || e?.status === 401) && /invalid_grant/i.test(String(e?.body || e?.message || ''))
+
+			let json: SumUpTokenResponse | null = null
+			let lastErr: any = null
 			try {
 				json = await requestSumUpToken(env, scopes, refreshToken)
 			} catch (e: any) {
-				// Another isolate may have consumed this refresh token and already stored the
-				// replacement (SumUp rotates on every use). Re-read D1 and retry once.
-				if (refreshToken && e?.status === 400 && /invalid_grant/i.test(String(e?.body || e?.message || ''))) {
-					const rotated = await getStoredRefreshToken(env)
-					if (rotated && rotated !== refreshToken) {
-						console.warn('[SumUp] refresh token was rotated by a concurrent request; retrying with the stored token')
-						refreshToken = rotated
-						json = await requestSumUpToken(env, scopes, refreshToken)
-					} else {
+				lastErr = e
+				// The presented token was rejected (SumUp returns 400 or 401 invalid_grant,
+				// e.g. "Expired refresh token" or a token consumed by a concurrent request).
+				// Retry with any other token we know about: the D1-stored rotated token
+				// (another isolate may have consumed ours and stored the replacement) and the
+				// static secret (the D1 entry may itself be stale/expired).
+				if (refreshToken && isInvalidGrant(e)) {
+					const candidates = [...new Set(
+						[(await getStoredRefreshToken(env)), env.SUMUP_REFRESH_TOKEN].filter(
+							(t): t is string => !!t && t !== refreshToken
+						)
+					)]
+					for (const candidate of candidates) {
+						try {
+							refreshToken = candidate
+							json = await requestSumUpToken(env, scopes, refreshToken)
+							lastErr = null
+							break
+						} catch (e2: any) {
+							lastErr = e2
+							if (!isInvalidGrant(e2)) throw e2
+						}
+					}
+				}
+				if (!json) {
+					if (lastErr && isInvalidGrant(lastErr)) {
 						throw new Error(
-							'SumUp refresh token rejected (invalid_grant) and no rotated token is stored in D1. ' +
-							'Re-run scripts/sumup-reauth.mjs and `wrangler secret put SUMUP_REFRESH_TOKEN`. Original error: ' + e.message
+							'SumUp refresh token rejected (invalid_grant — expired or already used) for every known token. ' +
+							'Re-run scripts/sumup-reauth.mjs and `wrangler secret put SUMUP_REFRESH_TOKEN`, ' +
+							'and clear any stale row: wrangler d1 execute dicebastion --remote --command "DELETE FROM worker_secrets WHERE key = \'sumup_refresh_token\'". ' +
+							'Original error: ' + lastErr.message
 						)
 					}
-				} else {
-					throw e
+					throw lastErr
 				}
 			}
 
