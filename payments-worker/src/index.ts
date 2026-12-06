@@ -78,26 +78,73 @@ interface SumUpTokenResponse {
 	token_type: string
 	expires_in: number
 	scope: string
+	refresh_token?: string
 }
 
 /**
- * Get SumUp OAuth token
- * Supports two flows:
- * 1. Authorization Code (with refresh_token) - More secure, required for some SumUp accounts
- * 2. Client Credentials - Simpler, works for most cases
+ * SumUp ROTATES refresh tokens: every grant_type=refresh_token response carries a new
+ * refresh_token and invalidates the one presented. The current token is therefore kept
+ * in the shared D1 database (worker_secrets table); the static SUMUP_REFRESH_TOKEN
+ * secret is only the bootstrap value. The rotated token is persisted BEFORE the access
+ * token is used, so a crash mid-request never loses it.
  */
-async function sumupToken(env: Bindings, scopes: string): Promise<SumUpTokenResponse> {
+const SUMUP_REFRESH_TOKEN_KEY = 'sumup_refresh_token'
+
+// In-memory access-token cache. SumUp access tokens live ~3600 s; reuse until 5 min early.
+let _sumupTokenCache: { token: string | null; expiresAt: number } = { token: null, expiresAt: 0 }
+// Single-flight: parallel requests in this isolate share one token exchange instead of
+// racing each other with the same refresh token.
+let _sumupTokenInFlight: Promise<SumUpTokenResponse> | null = null
+
+async function ensureSecretsTable(env: Bindings): Promise<void> {
+	await env.DB.prepare(`
+		CREATE TABLE IF NOT EXISTS worker_secrets (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		)
+	`).run()
+}
+
+async function getStoredRefreshToken(env: Bindings): Promise<string | null> {
+	try {
+		await ensureSecretsTable(env)
+		const row = await env.DB.prepare('SELECT value FROM worker_secrets WHERE key = ?')
+			.bind(SUMUP_REFRESH_TOKEN_KEY)
+			.first<{ value: string }>()
+		return row?.value || null
+	} catch (e: any) {
+		console.warn('[SumUp] could not read stored refresh token, using secret fallback:', e?.message || e)
+		return null
+	}
+}
+
+async function storeRefreshToken(env: Bindings, token: string): Promise<void> {
+	try {
+		await ensureSecretsTable(env)
+		await env.DB.prepare(`
+			INSERT INTO worker_secrets (key, value, updated_at)
+			VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		`).bind(SUMUP_REFRESH_TOKEN_KEY, token).run()
+	} catch (e: any) {
+		// Non-fatal for this request (the access token still works); the next exchange would
+		// fail with invalid_grant and need scripts/sumup-reauth.mjs, so log loudly.
+		console.error('[SumUp] FAILED to persist rotated refresh token to D1:', e?.message || e)
+	}
+}
+
+/** Perform one token exchange. Throws an error carrying .status/.body on HTTP failure. */
+async function requestSumUpToken(env: Bindings, scopes: string, refreshToken: string | null): Promise<SumUpTokenResponse> {
 	const params = new URLSearchParams()
-	
-	// If refresh token is available, use authorization_code grant with refresh token
-	// This is required for SumUp accounts that don't support client_credentials
-	if (env.SUMUP_REFRESH_TOKEN) {
+
+	// If a refresh token is available, use the refresh_token grant. When using
+	// refresh_token, the originally authorized scopes apply, so no 'scope' param is set.
+	if (refreshToken) {
 		params.set('grant_type', 'refresh_token')
 		params.set('client_id', env.SUMUP_CLIENT_ID)
 		params.set('client_secret', env.SUMUP_CLIENT_SECRET)
-		params.set('refresh_token', env.SUMUP_REFRESH_TOKEN)
-		// Note: When using refresh_token, we get the scopes that were originally granted
-		// We don't set 'scope' parameter as it will use the original authorization scopes
+		params.set('refresh_token', refreshToken)
 	} else {
 		// Fallback to client_credentials grant
 		params.set('grant_type', 'client_credentials')
@@ -111,43 +158,106 @@ async function sumupToken(env: Bindings, scopes: string): Promise<SumUpTokenResp
 		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 		body: params.toString()
 	})
+	const txt = await res.text()
 
 	if (!res.ok) {
-		const txt = await res.text()
-		throw new Error(`SumUp token error (${res.status}): ${txt}`)
+		const err: any = new Error(`SumUp token error (${res.status}): ${txt}`)
+		err.status = res.status
+		err.body = txt
+		throw err
 	}
 
-	const json = await res.json() as SumUpTokenResponse
-	
-	// Log the scopes we got
-	const grantType = env.SUMUP_REFRESH_TOKEN ? 'refresh_token' : 'client_credentials'
-	const granted = (json.scope || '').split(/\s+/).filter(Boolean)
-	const required = scopes.split(/\s+/).filter(Boolean)
-	
-	console.log('✅ SumUp token obtained:', {
-		grantType,
-		requestedScopes: required,
-		grantedScopes: granted,
-		hasAllScopes: required.every(s => granted.includes(s))
-	})
-	
-	// Check for missing scopes
-	const missing = required.filter(s => !granted.includes(s))
-	if (missing.length > 0) {
-		if (env.SUMUP_REFRESH_TOKEN) {
-			// For refresh tokens, just warn - the token has whatever scopes were originally granted
-			console.warn('⚠️ Refresh token has different scopes than requested (this is normal):', {
-				requested: required,
-				granted,
-				note: 'Refresh tokens use the scopes from the original authorization'
+	return JSON.parse(txt) as SumUpTokenResponse
+}
+
+/**
+ * Get SumUp OAuth token
+ * Supports two flows:
+ * 1. Authorization Code (with refresh_token) - refresh token is rotated on every use and
+ *    the replacement is persisted to D1, so this survives SumUp's single-use rotation.
+ * 2. Client Credentials - stateless fallback when no refresh token is configured.
+ */
+export async function sumupToken(env: Bindings, scopes: string): Promise<SumUpTokenResponse> {
+	// Reuse the cached access token until 5 min before expiry.
+	if (_sumupTokenCache.token && Date.now() < _sumupTokenCache.expiresAt) {
+		return { access_token: _sumupTokenCache.token, token_type: 'Bearer', expires_in: 0, scope: '' }
+	}
+	if (_sumupTokenInFlight) return _sumupTokenInFlight
+
+	_sumupTokenInFlight = (async () => {
+		try {
+			// Prefer the rotated token stored in D1; fall back to the static secret.
+			let refreshToken = await getStoredRefreshToken(env)
+			if (!refreshToken) refreshToken = env.SUMUP_REFRESH_TOKEN || null
+
+			let json: SumUpTokenResponse
+			try {
+				json = await requestSumUpToken(env, scopes, refreshToken)
+			} catch (e: any) {
+				// Another isolate may have consumed this refresh token and already stored the
+				// replacement (SumUp rotates on every use). Re-read D1 and retry once.
+				if (refreshToken && e?.status === 400 && /invalid_grant/i.test(String(e?.body || e?.message || ''))) {
+					const rotated = await getStoredRefreshToken(env)
+					if (rotated && rotated !== refreshToken) {
+						console.warn('[SumUp] refresh token was rotated by a concurrent request; retrying with the stored token')
+						refreshToken = rotated
+						json = await requestSumUpToken(env, scopes, refreshToken)
+					} else {
+						throw new Error(
+							'SumUp refresh token rejected (invalid_grant) and no rotated token is stored in D1. ' +
+							'Re-run scripts/sumup-reauth.mjs and `wrangler secret put SUMUP_REFRESH_TOKEN`. Original error: ' + e.message
+						)
+					}
+				} else {
+					throw e
+				}
+			}
+
+			// Persist the rotated refresh token BEFORE the access token is used anywhere.
+			if (refreshToken && json.refresh_token && json.refresh_token !== refreshToken) {
+				await storeRefreshToken(env, json.refresh_token)
+				console.log('[SumUp] rotated refresh token persisted to D1')
+			}
+
+			// Log the scopes we got
+			const grantType = refreshToken ? 'refresh_token' : 'client_credentials'
+			const granted = (json.scope || '').split(/\s+/).filter(Boolean)
+			const required = scopes.split(/\s+/).filter(Boolean)
+
+			console.log('✅ SumUp token obtained:', {
+				grantType,
+				requestedScopes: required,
+				grantedScopes: granted,
+				hasAllScopes: required.every(s => granted.includes(s))
 			})
-			// Don't throw error - just log and continue
-		} else {
-			throw new Error(`SumUp OAuth token missing required scopes: ${missing.join(', ')} (granted: [${granted.join(', ')}])`)
-		}
-	}
 
-	return json
+			// Check for missing scopes
+			const missing = required.filter(s => !granted.includes(s))
+			if (missing.length > 0) {
+				if (refreshToken) {
+					// For refresh tokens, just warn - the token has whatever scopes were originally granted
+					console.warn('⚠️ Refresh token has different scopes than requested (this is normal):', {
+						requested: required,
+						granted,
+						note: 'Refresh tokens use the scopes from the original authorization'
+					})
+					// Don't throw error - just log and continue
+				} else {
+					throw new Error(`SumUp OAuth token missing required scopes: ${missing.join(', ')} (granted: [${granted.join(', ')}])`)
+				}
+			}
+
+			_sumupTokenCache = {
+				token: json.access_token,
+				expiresAt: Date.now() + Math.max(60, (json.expires_in || 3600) - 300) * 1000 // refresh 5 min early
+			}
+			return json
+		} finally {
+			_sumupTokenInFlight = null
+		}
+	})()
+
+	return _sumupTokenInFlight
 }
 
 /**

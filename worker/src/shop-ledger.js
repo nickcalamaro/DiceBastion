@@ -2100,3 +2100,49 @@ export async function repayOwnerOwed(db, kind, id, paidDate) {
   await db.prepare(`UPDATE ${table} SET paid_from = 'bank', paid_date = ? WHERE id = ?`).bind(date, rowId).run()
   return { success: true, kind, id: rowId, paid_from: 'bank', paid_date: date }
 }
+
+/**
+ * Repays many owner-paid invoices/expenses in one payout. Every row is checked
+ * before any is changed, so a bad item leaves the payout untouched.
+ */
+export async function repayOwnerOwedBatch(db, items, paidDate) {
+  await ensureLedgerSchema(db)
+  const parsed = []
+  for (const it of Array.isArray(items) ? items : []) {
+    const table = OWED_TO_OWNER_TABLES[it?.kind]
+    const id = parseInt(it?.id, 10)
+    if (!table || !id || id <= 0) return { error: 'invalid_item' }
+    parsed.push({ kind: it.kind, id, table })
+  }
+  if (!parsed.length) return { error: 'no_items' }
+  const date = parseLedgerDate(paidDate) || todayIso()
+  for (const p of parsed) {
+    const row = await db.prepare(`SELECT id, paid_from FROM ${p.table} WHERE id = ?`).bind(p.id).first()
+    if (!row) return { error: 'not_found', kind: p.kind, id: p.id }
+    if (row.paid_from !== 'owner') return { error: 'not_owed_to_owner', kind: p.kind, id: p.id }
+  }
+  for (const p of parsed) {
+    await db.prepare(`UPDATE ${p.table} SET paid_from = 'bank', paid_date = ? WHERE id = ?`).bind(date, p.id).run()
+  }
+  return {
+    success: true,
+    paid_date: date,
+    repaid: parsed.map(p => ({ kind: p.kind, id: p.id, paid_from: 'bank', paid_date: date }))
+  }
+}
+
+/** Stored receipt file for an owed item: the import session's receipt for an invoice, the expense's own for an expense. */
+export async function owedItemReceiptKey(db, kind, id) {
+  await ensureLedgerSchema(db)
+  if (kind === 'invoice') {
+    const row = await db.prepare(
+      'SELECT receipt_key FROM stock_import_sessions WHERE supplier_bill_id = ? ORDER BY id LIMIT 1'
+    ).bind(parseInt(id, 10)).first()
+    return row?.receipt_key || null
+  }
+  if (kind === 'expense') {
+    const row = await db.prepare('SELECT receipt_key FROM business_expenses WHERE id = ?').bind(parseInt(id, 10)).first()
+    return row?.receipt_key || null
+  }
+  return null
+}

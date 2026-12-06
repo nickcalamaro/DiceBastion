@@ -1240,6 +1240,7 @@ Show delivered
 <button type="button" id="accounts-run-btn" class="btn btn-primary">Run report</button>
 <button type="button" id="accounts-sync-fees-btn" class="btn btn-secondary">Sync SumUp fees</button>
 <button type="button" id="accounts-csv-btn" class="btn btn-secondary" disabled>Download CSV</button>
+<button type="button" id="accounts-invoice-btn" class="btn btn-secondary">Download invoice (PDF)</button>
 </div>
 <p id="accounts-status" class="admin-text-small admin-mb-1"></p>
 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
@@ -1481,7 +1482,10 @@ No invoice yet? Add each item with its product name, EAN, stock quantity and cat
 <div id="finance-bills-list" class="admin-mb-2"></div>
 
 <h3 id="admin-section-finance-owed" class="admin-section-heading">Owed to the owner</h3>
-<p class="admin-text-small admin-text-muted admin-mb-1">Invoices and expenses paid from the owner's account. Mark them paid back once DiceBastion's bank has reimbursed you; they then count as paid from the bank.</p>
+<p class="admin-text-small admin-text-muted admin-mb-1">Invoices and expenses paid from the owner's account. Tick the ones to repay and choose Mark as paid once DiceBastion's bank has reimbursed you; they then count as paid from the bank, and a payout receipt with their receipts attached is generated.</p>
+<div class="admin-flex admin-mb-1" style="flex-wrap: wrap; align-items: center;">
+<button type="button" id="finance-owed-mark-paid" class="btn btn-primary" disabled>Mark as paid</button>
+</div>
 <div id="finance-owed-list" class="admin-mb-2"></div>
 
 <h3 id="admin-section-finance-expenses" class="admin-section-heading">Expenses</h3>
@@ -4128,6 +4132,35 @@ async function syncAccountsSumUpFees() {
   }
 }
 
+async function downloadAccountsInvoice() {
+  const status = document.getElementById('accounts-status');
+  const from = document.getElementById('accounts-from')?.value;
+  const to = document.getElementById('accounts-to')?.value;
+  if (!from || !to) {
+    if (status) status.textContent = 'Choose a from and to date for the invoice.';
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/admin/accounts/invoice?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, {
+      headers: { 'X-Session-Token': sessionToken }
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || res.statusText);
+    }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `dicebastion-club-invoice-${from}-to-${to}.pdf`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    if (status) status.textContent = `Invoice for ${from} to ${to} downloaded.`;
+  } catch (err) {
+    console.error('Invoice download error:', err);
+    if (status) status.textContent = 'Could not download the invoice. ' + String(err.message || err);
+  }
+}
+
 function downloadAccountsCsv() {
   if (!accountsReportRows.length) return;
   const header = ['date', 'category', 'payment_method', 'gross_pounds', 'sumup_fee_pounds', 'fee_basis', 'net_pounds'];
@@ -4244,6 +4277,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 document.getElementById('accounts-run-btn')?.addEventListener('click', () => loadAccountsReport());
 document.getElementById('accounts-sync-fees-btn')?.addEventListener('click', () => syncAccountsSumUpFees());
 document.getElementById('accounts-csv-btn')?.addEventListener('click', () => downloadAccountsCsv());
+document.getElementById('accounts-invoice-btn')?.addEventListener('click', () => downloadAccountsInvoice());
 
 if (window.ShopFinance) {
   ShopFinance.init({

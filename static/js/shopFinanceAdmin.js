@@ -671,40 +671,71 @@
       const detail = item.kind === 'invoice'
         ? esc(item.label || '') + (item.reference ? ' <span class="admin-text-small admin-text-muted">' + esc(item.reference) + '</span>' : '')
         : esc((EXPENSE_LABELS[item.category] || item.category || '') + (item.label ? ' - ' + item.label : ''));
-      return '<tr><td style="white-space: nowrap;">' + esc(formatDate(item.item_date)) + '</td>' +
+      return '<tr><td style="text-align: center;"><input type="checkbox" class="checkbox-input finance-owed-check" data-kind="' + esc(item.kind) + '" data-id="' + item.id + '"></td>' +
+        '<td style="white-space: nowrap;">' + esc(formatDate(item.item_date)) + '</td>' +
         '<td>' + kindLabel + '</td>' +
         '<td>' + detail + '</td>' +
         '<td style="' + NUM + '">' + esc(gbp(item.amount_pence)) + '</td>' +
-        '<td>' + esc('Owner\'s bank, ' + formatDate(item.paid_date)) + '</td>' +
-        '<td style="white-space: nowrap;">' + smallBtn('finance-owed-repay', item.id, 'Mark paid back', 'data-kind="' + esc(item.kind) + '"') + '</td></tr>';
+        '<td>' + esc("Owner's bank, " + formatDate(item.paid_date)) + '</td></tr>';
     }).join('');
     const summary = (d.items && d.items.length)
       ? '<p class="admin-text-small admin-mb-1">Total owed to the owner: <strong>' + esc(gbp(d.total_pence)) + '</strong>' +
-        ' <span class="admin-text-muted">(' + esc(gbp(d.invoice_pence)) + ' invoices, ' + esc(gbp(d.expense_pence)) + ' expenses)</span></p>'
+        ' <span class="admin-text-muted">(' + esc(gbp(d.invoice_pence)) + ' invoices, ' + esc(gbp(d.expense_pence)) + ' expenses)</span> &mdash; tick items and choose Mark as paid to repay them.</p>'
       : '';
+    const head = [{ label: '<input type="checkbox" id="finance-owed-check-all" class="checkbox-input" title="Select all">' }, { label: 'Date' }, { label: 'Kind' }, { label: 'Item' }, { label: 'Amount', num: true }, { label: 'Paid by' }];
     el('finance-owed-list').innerHTML = summary + table(
-      [{ label: 'Date' }, { label: 'Kind' }, { label: 'Item' }, { label: 'Amount', num: true }, { label: 'Paid by' }, { label: '' }],
+      head,
       rows,
-      'Nothing owed to the owner. Invoices and expenses marked as paid from the owner\'s bank appear here.'
+      "Nothing owed to the owner. Invoices and expenses marked as paid from the owner's bank appear here."
     );
+    updateOwedMarkPaidButton();
   }
 
-  function openRepayOwed(item) {
-    if (!item) return;
+  function checkedOwedItems() {
+    const items = [];
+    document.querySelectorAll('.finance-owed-check:checked').forEach(function (box) {
+      const item = owedToOwner && (owedToOwner.items || []).find(function (x) {
+        return x.kind === box.getAttribute('data-kind') && String(x.id) === box.getAttribute('data-id');
+      });
+      if (item) items.push(item);
+    });
+    return items;
+  }
+
+  function updateOwedMarkPaidButton() {
+    const btn = el('finance-owed-mark-paid');
+    if (btn) btn.disabled = checkedOwedItems().length === 0;
+  }
+
+  function openRepayOwedBatch(items) {
+    if (!items || !items.length) return;
+    const total = items.reduce(function (s, x) { return s + (Number(x.amount_pence) || 0); }, 0);
     Modal.form({
-      title: 'Mark as paid back',
-      submitText: 'Mark paid back',
+      title: 'Mark as paid',
+      submitText: 'Mark as paid',
       size: 'sm',
       formContent:
         field('Paid back date', '<input type="date" name="paid_date" class="modal-form-input" required value="' + today() + '">',
-          'The invoice or expense is then counted as paid from DiceBastion\'s bank on this date.') +
-        '<p class="admin-text-small admin-text-muted">' + esc((item.kind === 'invoice' ? 'Invoice' : 'Expense') + ' - ' + (item.label || '') + ' - ' + gbp(item.amount_pence)) + '</p>',
+          "The selected items are then counted as paid from DiceBastion's bank on this date.") +
+        '<p class="admin-text-small admin-text-muted">' + items.length + ' item(s), total <strong>' + esc(gbp(total)) + '</strong>. A payout receipt with their receipts attached is generated.</p>',
       onSubmit: async function (fd, modal) {
-        await api('/admin/finance/owed-to-owner/' + item.kind + '/' + item.id + '/repay', {
+        const data = await api('/admin/finance/owed-to-owner/repay-batch', {
           method: 'POST',
-          body: { paid_date: fd.get('paid_date') }
+          body: { paid_date: fd.get('paid_date'), items: items.map(function (x) { return { kind: x.kind, id: x.id }; }) }
         });
         modal.close();
+        const status = el('finance-status');
+        if (data.receipt && data.receipt.url) {
+          setStatus('Paid back ' + gbp(data.total_pence) + ' on ' + data.paid_date + '. Payout receipt: ');
+          const link = document.createElement('a');
+          link.href = data.receipt.url;
+          link.textContent = 'Download payout receipt (zip with the item receipts)';
+          link.target = '_blank';
+          link.rel = 'noopener';
+          if (status) status.appendChild(link);
+        } else {
+          setStatus('Paid back ' + gbp(data.total_pence) + ' on ' + data.paid_date + '.');
+        }
         refreshAfterChange();
       }
     });
@@ -1521,6 +1552,19 @@
     on('finance-bills-unpaid', 'change', loadBills);
     on('finance-lots-remaining', 'change', loadLots);
     on('finance-session-new', 'click', function () { openSessionForm(); });
+    on('finance-owed-mark-paid', 'click', function () { openRepayOwedBatch(checkedOwedItems()); });
+    const owedTab = el('finance-tab');
+    if (owedTab) {
+      owedTab.addEventListener('change', function (e) {
+        const t = e.target;
+        if (!t || !owedTab.contains(t)) return;
+        if (t.classList.contains('finance-owed-check')) updateOwedMarkPaidButton();
+        else if (t.id === 'finance-owed-check-all') {
+          document.querySelectorAll('.finance-owed-check').forEach(function (box) { box.checked = t.checked; });
+          updateOwedMarkPaidButton();
+        }
+      });
+    }
     on('finance-pnl-from', 'change', renderReceipts);
     on('finance-pnl-to', 'change', renderReceipts);
 
@@ -1538,12 +1582,7 @@
         }
         const id = btn.getAttribute('data-id');
         if (!id) return;
-        if (btn.classList.contains('finance-owed-repay')) {
-          const kind = btn.getAttribute('data-kind');
-          const item = owedToOwner && (owedToOwner.items || []).find(function (x) { return String(x.id) === id && x.kind === kind; });
-          openRepayOwed(item);
-        }
-        else if (btn.classList.contains('finance-bill-pay')) openMarkPaid('bill', findById(bills, id));
+        if (btn.classList.contains('finance-bill-pay')) openMarkPaid('bill', findById(bills, id));
         else if (btn.classList.contains('finance-bill-edit')) openBillForm(findById(bills, id));
         else if (btn.classList.contains('finance-expense-pay')) openMarkPaid('expense', findById(expenses, id));
         else if (btn.classList.contains('finance-expense-edit')) openExpenseForm(findById(expenses, id));
