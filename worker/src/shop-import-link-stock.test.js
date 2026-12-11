@@ -154,7 +154,7 @@ async function newSession(receivedDate, reference) {
 }
 
 describe('invoice line linked to an existing product adds stock through the existing path', () => {
-  it('adds the invoiced quantity to a cost-tracked product and returns the new count', async () => {
+  it('links to a cost-tracked product, records the cost batch, and leaves the shop stock count alone', async () => {
     await setup()
     await receiveStock(env.DB, {
       product_id: 2001, quantity: 4, unit_cost_pence: 100,
@@ -166,12 +166,14 @@ describe('invoice line linked to an existing product adds stock through the exis
     })
     expect(added.error).toBeUndefined()
     expect(added.created_product).toBe(false)
-    expect(added.opens_existing_stock).toBe(false)
+    expect(added.opens_existing_stock).toBe(true)
     expect(added.product_name).toBe('Tracked game')
-    expect(added.stock_quantity).toBe(15)
+    // The shop stock count is not touched by the import; only the amend pop-up or the
+    // Products tab changes it. The cost batch is recorded either way.
+    expect(added.stock_quantity).toBe(9)
 
     const product = await env.DB.prepare('SELECT stock_quantity, cost_tracked FROM products WHERE id = 2001').first()
-    expect(product.stock_quantity).toBe(15)
+    expect(product.stock_quantity).toBe(9)
     expect(product.cost_tracked).toBe(1)
 
     const lot = await env.DB.prepare('SELECT quantity_received, quantity_remaining, unit_cost_pence, received_date FROM stock_lots WHERE id = ?')

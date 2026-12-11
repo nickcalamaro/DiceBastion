@@ -1373,7 +1373,16 @@
       '</tr></thead><tbody>' + body + '</tbody></table></div>' +
       (blocker && included.length
         ? '<p class="admin-text-small admin-text-muted" style="margin:0.75rem 0 0;">' + esc(blocker) + '</p>'
-        : '');
+        : '') +
+      (function () {
+        const notReady = included.filter(function (r) { return valid.indexOf(r) === -1; });
+        if (!notReady.length) return '';
+        const names = notReady.slice(0, 8).map(function (r) { return r.name || r.ean || ('row ' + r.id); }).join('; ');
+        return '<p class="admin-text-small" style="margin:0.5rem 0 0;color:#92400e;background:#fffbeb;padding:0.35rem 0.5rem;border-radius:4px;">' +
+          esc(notReady.length + ' selected line(s) will NOT be imported: ' + names + (notReady.length > 8 ? '; …' : '')) +
+          ' — they need a quantity and cost; new shop products also need a sell price and a saved image, and a split bundle needs expanded child lines or another disposition.' +
+          '</p>';
+      })();
 
     if (importBtn) {
       importBtn.disabled = busy || valid.length === 0 || !!blocker;
@@ -2389,10 +2398,11 @@
         throw e;
       }
 
-      // Stock was added to these products: optionally amend the shop stock count.
+      // Only existing products being updated get the amend pop-up; newly created
+      // products simply get the invoiced quantity as their stock.
       const amended = {};
       (batch.lines || []).forEach(function (res, i) {
-        if (!res || res.opens_existing_stock || res.event_write_off || !res.product_id) return;
+        if (!res || res.created_product || res.event_write_off || !res.product_id) return;
         amended[String(res.product_id)] = {
           product_id: res.product_id,
           name: res.product_name || toImport[i].name,

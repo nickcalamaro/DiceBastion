@@ -1032,7 +1032,7 @@
       cancelText: 'Skip',
       size: 'sm',
       formContent:
-        '<p class="admin-text-small" style="margin-top: 0;">Stock was added from the receipt. If the physical count is different, set the shop stock count here. This only changes the sellable count; the accounts keep costing sales from the invoiced stock batches, so nothing in the accounts moves.</p>' +
+        '<p class="admin-text-small" style="margin-top: 0;">The receipt did not change the shop stock count. Set it here if the physical count is different. This only changes the sellable count; the accounts keep costing sales from the invoiced stock batches, so nothing in the accounts moves.</p>' +
         fields,
       onSubmit: async function (fd, modal) {
         for (const it of items) {
@@ -1497,14 +1497,15 @@
         ? 'Linked to the existing product. ' + sold + ' already sold ' + (sold === 1 ? 'unit is' : 'units are') + ' costed from this receipt. The shop stock count is unchanged.'
         : 'Linked to the existing product. No earlier sales needed a cost. The shop stock count is unchanged.');
     } else if (Number(result.backfilled_units) > 0) {
-      setStatus('Stock was added to the existing product. ' + result.backfilled_units + ' sold ' + (Number(result.backfilled_units) === 1 ? 'unit now has' : 'units now have') + ' a cost from this receipt.');
+      setStatus('Cost batch recorded on the existing product; the shop stock count is unchanged. ' + result.backfilled_units + ' sold ' + (Number(result.backfilled_units) === 1 ? 'unit now has' : 'units now have') + ' a cost from this receipt.');
     } else if (result.matched_existing) {
       setStatus(filledText || copy.indexOf('price') !== -1
-        ? 'Stock was added, and the selling price, summary or description you entered was saved on the product.'
-        : 'That product is already in the shop, so the stock was added to the existing product.');
+        ? 'Cost batch recorded, and the selling price, summary or description you entered was saved on the product. The shop stock count is unchanged.'
+        : 'That product is already in the shop, so the receipt cost was linked to it. The shop stock count is unchanged.');
     } else setStatus('Item added to this receipt.');
     refreshAfterChange();
-    if (result.stock_quantity != null && !result.opens_existing_stock && !result.event_write_off) {
+    // Only for existing products being updated; new products get the invoiced stock.
+    if (result.stock_quantity != null && !result.created_product && !result.event_write_off) {
       openAmendStockQuantity([{
         product_id: result.product_id,
         name: result.product_name,

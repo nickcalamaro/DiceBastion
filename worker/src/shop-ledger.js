@@ -1075,7 +1075,11 @@ export async function addImportLine(db, sessionId, input) {
     }
   }
 
-  const opensExistingStock = !created && !eventWriteOff && !Number(product.cost_tracked)
+  // Existing products: the line records the cost batch and backfills sales, but the
+  // shop stock count is left alone — the amend-quantity pop-up (or the Products tab)
+  // is the only thing that changes it. Newly created products get the invoiced
+  // quantity as their stock.
+  const opensExistingStock = !created && !eventWriteOff
   const received = await receiveStock(db, {
     product_id: product.id,
     quantity,
