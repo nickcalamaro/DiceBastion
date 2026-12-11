@@ -754,6 +754,8 @@
         override_listing: false,
         link_product_id: null,
         link_product_name: '',
+        inspire_product_id: null,
+        inspire_product_name: '',
         notes: [],
         split_text: '',
         split_default_qty: 1,
@@ -1138,6 +1140,30 @@
     return html;
   }
 
+  /** Options for the "inspire copy from existing product" picker; optional, default None. */
+  function inspireOptionsHtml(r, filter) {
+    const q = String(filter || '').trim().toLowerCase();
+    const matches = productList.filter(function (p) {
+      if (p.catalog_status === 'archived') return false;
+      if (!q) return true;
+      return String(p.name || '').toLowerCase().indexOf(q) !== -1
+        || String(p.ean || '').indexOf(q) !== -1
+        || String(p.id) === q;
+    }).slice(0, 40);
+    let html = '<option value="">None</option>';
+    const inspireId = Number(r.inspire_product_id) || 0;
+    if (inspireId && !matches.some(function (p) { return Number(p.id) === inspireId; })) {
+      const cur = productList.find(function (p) { return Number(p.id) === inspireId; });
+      html += '<option value="' + inspireId + '" selected>' + esc((cur && cur.name) || r.inspire_product_name || ('Product ' + inspireId)) + ' (selected)</option>';
+    }
+    if (!matches.length && !inspireId) html += '<option value="">No matching products</option>';
+    matches.forEach(function (p) {
+      const sel = Number(p.id) === inspireId ? ' selected' : '';
+      html += '<option value="' + p.id + '"' + sel + '>' + esc(p.name) + (p.ean ? ' ' + esc(p.ean) : '') + '</option>';
+    });
+    return html;
+  }
+
   function renderPreview() {
     const host = el('invoice-import-preview');
     const importBtn = el('invoice-import-commit');
@@ -1216,6 +1242,11 @@
           '<div style="margin-top:0.35rem;">' +
           '<input type="text" class="form-input invoice-import-summary" data-id="' + r.id + '" value="' + esc(r.summary) + '" placeholder="Summary (shop card and SEO meta)" style="min-width:14rem;margin-bottom:0.25rem;">' +
           '<textarea class="form-input invoice-import-description" data-id="' + r.id + '" rows="2" placeholder="Description" style="min-width:14rem;font-size:0.8125rem;">' + esc(r.description) + '</textarea>' +
+          '<div class="admin-text-small" style="margin-top:0.25rem;">' +
+          '<label>Inspire copy from existing product <input type="text" class="form-input invoice-import-inspire-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
+          '<select class="form-select invoice-import-inspire" data-id="' + r.id + '" style="max-width:15rem;">' + inspireOptionsHtml(r, '') + '</select>' +
+          '<div class="admin-text-muted" style="margin-top:0.15rem;">Optional. Its summary and description can shape the wording of this new product\'s listing; facts still come from web sources.</div>' +
+          '</div>' +
           '<div class="admin-flex" style="gap:0.35rem;flex-wrap:wrap;margin-top:0.25rem;">' +
           '<button type="button" class="btn btn-secondary btn-sm invoice-import-upload" data-id="' + r.id + '">Upload image</button>' +
           reviewCropBtn +
@@ -1493,6 +1524,18 @@
         renderPreview();
         return;
       }
+      if (t.classList.contains('invoice-import-inspire')) {
+        const pid = parseInt(t.value, 10);
+        if (pid > 0) {
+          const prod = productList.find(function (p) { return Number(p.id) === pid; });
+          row.inspire_product_id = pid;
+          row.inspire_product_name = prod ? String(prod.name) : ('Product ' + pid);
+        } else {
+          row.inspire_product_id = null;
+          row.inspire_product_name = '';
+        }
+        return;
+      }
       if (t.classList.contains('invoice-import-name')) {
         row.name = t.value;
         return;
@@ -1583,6 +1626,12 @@
         const row = rowById(id);
         const select = host.querySelector('.invoice-import-link[data-id="' + id + '"]');
         if (row && select) select.innerHTML = linkOptionsHtml(row, t.value);
+        return;
+      }
+      if (t.classList.contains('invoice-import-inspire-filter')) {
+        const row = rowById(id);
+        const select = host.querySelector('.invoice-import-inspire[data-id="' + id + '"]');
+        if (row && select) select.innerHTML = inspireOptionsHtml(row, t.value);
         return;
       }
       if (t.classList.contains('invoice-import-description')) {
@@ -1770,6 +1819,9 @@
     } else if (data.image_rejected) {
       note += '; no image found (' + data.image_rejected + ')';
     }
+    if (row.inspire_product_id) {
+      note += '; wording inspired by ' + (row.inspire_product_name || ('product ' + row.inspire_product_id));
+    }
     row.notes = [note];
     return { secs: secs, srcLabel: srcLabel };
   }
@@ -1799,7 +1851,8 @@
           name: row.name,
           ean: row.ean || null,
           sku: row.sku || null,
-          category: row.category || null
+          category: row.category || null,
+          inspire_product_id: row.inspire_product_id ? parseInt(row.inspire_product_id, 10) : null
         })
       }, function (message) { log(message); });
       const meta = applyEnrichmentApiResult(row, data);
@@ -2018,6 +2071,8 @@
           override_listing: false,
           link_product_id: null,
           link_product_name: '',
+          inspire_product_id: null,
+          inspire_product_name: '',
           notes: ['Split from ' + parent.name],
           split_text: '',
           split_default_qty: 1,

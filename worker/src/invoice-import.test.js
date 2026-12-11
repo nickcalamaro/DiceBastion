@@ -28,6 +28,7 @@ import {
   extractPaginationLinks,
   buildPatternLookupSchema,
   buildPatternLookupUserPrompt,
+  buildListingCopyUserPrompt,
   parseSearchResults,
   matchSearchResults,
   upsizeThumbnailUrl,
@@ -1062,5 +1063,33 @@ describe('copy revision pass', () => {
       placeholders: true
     })
     expect(prompt).toContain('{variant} and {product_line_name} placeholders')
+  })
+})
+
+describe('listing copy prompt with an existing product as inspiration', () => {
+  it('includes the related shop listing text when inspire is given', () => {
+    const prompt = buildListingCopyUserPrompt({
+      name: 'New card sleeves',
+      ean: '5055453000000',
+      sku: 'ABC-1',
+      category: 'Card sleeves',
+      inspire: {
+        name: 'Existing sleeves',
+        summary: 'Existing summary line',
+        description: '<p>Existing <strong>description</strong> paragraph.</p>'
+      }
+    })
+    expect(prompt).toContain('Product: New card sleeves')
+    expect(prompt).toContain('Related shop listing to draw wording from (existing product "Existing sleeves"):')
+    expect(prompt).toContain('Summary: Existing summary line')
+    expect(prompt).toContain('Description: Existing description paragraph.')
+    expect(prompt).not.toContain('<strong>')
+  })
+
+  it('omits the related listing section when inspire has no copy', () => {
+    const prompt = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null, inspire: { name: 'Empty product', summary: null, description: null } })
+    expect(prompt).not.toContain('Related shop listing')
+    const without = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null })
+    expect(without).not.toContain('Related shop listing')
   })
 })
