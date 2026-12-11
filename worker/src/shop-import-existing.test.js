@@ -32,7 +32,7 @@ async function setup() {
 }
 
 describe('linking an existing shop product to a receipt', () => {
-  it('costs sales from the receipt date and leaves the shop stock count unchanged', async () => {
+  it('retroactively costs earlier sales from the receipt and leaves the shop stock count unchanged', async () => {
     await setup()
     await env.DB.prepare(`
       INSERT INTO products (id, name, slug, stock_quantity, cost_tracked, catalog_status, is_active, price)
@@ -70,8 +70,9 @@ describe('linking an existing shop product to a receipt', () => {
     expect(added.error).toBeUndefined()
     expect(added.opens_existing_stock).toBe(true)
     expect(added.created_product).toBe(false)
-    expect(added.backfilled_units).toBe(4)
-    expect(added.backfilled_cost_pence).toBe(1000)
+    // Both sales are costed, including the one from before the receipt date (pre-order).
+    expect(added.backfilled_units).toBe(5)
+    expect(added.backfilled_cost_pence).toBe(1250)
 
     const product = await env.DB.prepare('SELECT stock_quantity, cost_tracked FROM products WHERE id = 1567').first()
     expect(product.stock_quantity).toBe(6)
@@ -80,7 +81,7 @@ describe('linking an existing shop product to a receipt', () => {
     const lot = await env.DB.prepare('SELECT quantity_received, quantity_remaining, unit_cost_pence, received_date FROM stock_lots WHERE id = ?')
       .bind(added.lot_id).first()
     expect(lot.quantity_received).toBe(10)
-    expect(lot.quantity_remaining).toBe(6)
+    expect(lot.quantity_remaining).toBe(5)
     expect(lot.unit_cost_pence).toBe(250)
     expect(lot.received_date).toBe('2026-05-01')
 
@@ -89,8 +90,14 @@ describe('linking an existing shop product to a receipt', () => {
     expect(bill.total_pence).toBe(2500)
     expect(bill.bill_date).toBe('2026-05-01')
 
-    const oldSale = await env.DB.prepare('SELECT COUNT(*) AS c FROM stock_movements WHERE order_item_id = 1').first()
-    expect(oldSale.c).toBe(0)
+    // The pre-receipt sale keeps its own date but is now costed from the new batch.
+    const oldSale = await env.DB.prepare(`
+      SELECT quantity, unit_cost_pence, substr(occurred_at, 1, 10) AS sold_on
+      FROM stock_movements WHERE order_item_id = 1 AND movement_type = 'sale'
+    `).first()
+    expect(oldSale.quantity).toBe(1)
+    expect(oldSale.unit_cost_pence).toBe(250)
+    expect(oldSale.sold_on).toBe('2026-01-15')
     const newSale = await env.DB.prepare(`
       SELECT quantity, unit_cost_pence, substr(occurred_at, 1, 10) AS sold_on
       FROM stock_movements WHERE order_item_id = 2 AND movement_type = 'sale'

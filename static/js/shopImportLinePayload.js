@@ -57,6 +57,11 @@
       }
       return payload;
     }
+    // Linked by hand to an existing product: just add the stock to it, no new listing.
+    if (r.link_product_id) {
+      payload.product_id = parseInt(r.link_product_id, 10);
+      return payload;
+    }
     if (r.existing_listed && !r.override_listing) {
       payload.product_id = r.existing_product_id;
       return payload;

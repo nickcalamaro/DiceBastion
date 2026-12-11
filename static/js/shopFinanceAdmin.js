@@ -950,7 +950,7 @@
         const billId = fd.get('supplier_bill_id') || null;
         if (!billId && !String(fd.get('supplier') || '').trim()) throw new Error(ERROR_MESSAGES.missing_supplier);
         const paidFrom = fd.get('paid_from');
-        await api('/admin/stock/receive', {
+        const received = await api('/admin/stock/receive', {
           method: 'POST',
           body: {
             product_id: product.id,
@@ -967,6 +967,9 @@
         m.close();
         if (opts.onStockChanged) opts.onStockChanged();
         if (owner && el('finance-tab') && el('finance-tab').style.display !== 'none') refreshAfterChange();
+        if (received.stock_quantity != null) {
+          openAmendStockQuantity([{ product_id: product.id, name: product.name, stock_quantity: received.stock_quantity }]);
+        }
       }
     });
 
@@ -1004,6 +1007,46 @@
         });
         m.close();
         if (opts.onStockChanged) opts.onStockChanged();
+      }
+    });
+  }
+
+  /**
+   * Optional pop-up after stock was added: amend the shop stock count for each product.
+   * Only products.stock_quantity changes; the accounts keep costing sales from the
+   * stock batches (lots), so the counts in the accounts do not move.
+   */
+  function openAmendStockQuantity(items) {
+    items = (items || []).filter(function (it) { return it && Number(it.product_id) > 0; });
+    if (!items.length || typeof Modal === 'undefined' || typeof Modal.form !== 'function') return;
+    const fields = items.map(function (it) {
+      const qty = Number(it.stock_quantity) || 0;
+      return field(
+        esc(it.name || ('Product ' + it.product_id)) + ' — in stock now: ' + qty,
+        '<input type="number" min="0" max="1000000" step="1" name="stock_' + it.product_id + '" class="modal-form-input" value="' + qty + '">'
+      );
+    }).join('');
+    Modal.form({
+      title: 'Amend stock quantity?',
+      submitText: 'Save quantities',
+      cancelText: 'Skip',
+      size: 'sm',
+      formContent:
+        '<p class="admin-text-small" style="margin-top: 0;">Stock was added from the receipt. If the physical count is different, set the shop stock count here. This only changes the sellable count; the accounts keep costing sales from the invoiced stock batches, so nothing in the accounts moves.</p>' +
+        fields,
+      onSubmit: async function (fd, modal) {
+        for (const it of items) {
+          const v = parseInt(fd.get('stock_' + it.product_id), 10);
+          if (Number.isInteger(v) && v >= 0 && v !== (Number(it.stock_quantity) || 0)) {
+            await api('/admin/products/' + it.product_id, {
+              method: 'PUT',
+              body: JSON.stringify({ stock_quantity: v })
+            });
+          }
+        }
+        modal.close();
+        if (opts && opts.onStockChanged) opts.onStockChanged();
+        refreshAfterChange();
       }
     });
   }
@@ -1451,7 +1494,7 @@
       const sold = Number(result.backfilled_units) || 0;
       setStatus(sold
         ? 'Linked to the existing product. ' + sold + ' already sold ' + (sold === 1 ? 'unit is' : 'units are') + ' costed from this receipt. The shop stock count is unchanged.'
-        : 'Linked to the existing product. No sales since the receipt date needed a cost. The shop stock count is unchanged.');
+        : 'Linked to the existing product. No earlier sales needed a cost. The shop stock count is unchanged.');
     } else if (Number(result.backfilled_units) > 0) {
       setStatus('Stock was added to the existing product. ' + result.backfilled_units + ' sold ' + (Number(result.backfilled_units) === 1 ? 'unit now has' : 'units now have') + ' a cost from this receipt.');
     } else if (result.matched_existing) {
@@ -1460,6 +1503,13 @@
         : 'That product is already in the shop, so the stock was added to the existing product.');
     } else setStatus('Item added to this receipt.');
     refreshAfterChange();
+    if (result.stock_quantity != null && !result.opens_existing_stock && !result.event_write_off) {
+      openAmendStockQuantity([{
+        product_id: result.product_id,
+        name: result.product_name,
+        stock_quantity: result.stock_quantity
+      }]);
+    }
   }
 
   function openSessionLine() {
@@ -1483,7 +1533,7 @@
         '<div class="session-line-existing">' +
           field('Find a product', '<input class="modal-form-input session-line-filter" placeholder="Name, EAN, or product id">') +
           '<select name="product_id" class="modal-form-input session-line-products" size="6">' + productOptions(products, '') + '</select>' +
-          '<p class="admin-text-small admin-text-muted">The receipt stores the cost and links it to this product. Sales on or after the receipt date pick up that cost. The number in stock stays as it is.</p>' +
+          '<p class="admin-text-small admin-text-muted">The receipt stores the cost and links it to this product. Sales that had no cost yet pick it up, including sales before the receipt date (pre-orders). The number in stock stays as it is.</p>' +
         '</div>' +
         '<label class="checkbox-label" style="display: flex; gap: 0.5rem; align-items: center; margin: 0.75rem 0;">' +
           '<input type="checkbox" name="new_product" class="checkbox-input session-line-new-toggle"> This is a new product' +
@@ -1635,6 +1685,7 @@
     load: load,
     openReceiveStock: openReceiveStock,
     openWriteOff: openWriteOff,
+    openAmendStockQuantity: openAmendStockQuantity,
     refreshImportSessions: function (sessionId) {
       refreshAfterChange();
       if (sessionId) openSession(sessionId);

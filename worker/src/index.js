@@ -10917,8 +10917,15 @@ app.put('/admin/products/:id', requireAdmin, async (c) => {
     let { stock_quantity } = body
     const previousProduct = await c.env.DB.prepare('SELECT slug, category, image_url, gallery_urls, cost_tracked FROM products WHERE id = ?')
       .bind(id).first()
-    // Tracked stock only changes through Receive stock / Write off so batches stay in step.
-    if (Number(previousProduct?.cost_tracked)) stock_quantity = undefined
+    // The stock count is the sellable quantity and may be amended by hand (for example a
+    // physical count differs from the invoice). The accounts never read it: COGS and
+    // stock value come from stock_lots / stock_movements, so a manual edit cannot move
+    // cost in the accounts. Only Receive stock / Write off change the batches themselves.
+    if (stock_quantity !== undefined) {
+      const qty = Number(stock_quantity)
+      if (!Number.isInteger(qty) || qty < 0 || qty > 1000000) return c.json({ error: 'invalid_stock_quantity' }, 400)
+      stock_quantity = qty
+    }
     
     const updates = []
     const binds = []

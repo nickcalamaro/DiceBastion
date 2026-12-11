@@ -7,6 +7,7 @@
 
   let rows = [];
   let productByEan = {};
+  let productList = [];
   let nextRowId = 0;
   let busy = false;
   let invoiceCurrency = 'GBP';
@@ -579,6 +580,7 @@
   function rowCanOfferEnrichment(r) {
     if (!r || !isShopLine(r)) return false;
     if (r.existing_listed && !r.override_listing) return false;
+    if (r.link_product_id) return false;
     return true;
   }
 
@@ -699,7 +701,8 @@
 
   function indexProducts(list) {
     productByEan = {};
-    (list || []).forEach(function (p) {
+    productList = Array.isArray(list) ? list : [];
+    productList.forEach(function (p) {
       const e = normalizeEan(p.ean);
       if (e) productByEan[e] = p;
     });
@@ -749,6 +752,8 @@
         existing_listed: !!listed,
         existing_product_id: existing ? existing.id : null,
         override_listing: false,
+        link_product_id: null,
+        link_product_name: '',
         notes: [],
         split_text: '',
         split_default_qty: 1,
@@ -919,6 +924,9 @@
     }
 
     if (!isShopLine(r)) return false;
+
+    // Linked to an existing product: the stock is added to it, no new listing is needed.
+    if (r.link_product_id) return true;
 
     if (r.existing_listed && !r.override_listing) {
       return !!r.existing_product_id;
@@ -1106,6 +1114,30 @@
     );
   }
 
+  /** Options for the "link to existing product" picker on a row; the current link stays selected even when filtered out. */
+  function linkOptionsHtml(r, filter) {
+    const q = String(filter || '').trim().toLowerCase();
+    const matches = productList.filter(function (p) {
+      if (p.catalog_status === 'archived') return false;
+      if (!q) return true;
+      return String(p.name || '').toLowerCase().indexOf(q) !== -1
+        || String(p.ean || '').indexOf(q) !== -1
+        || String(p.id) === q;
+    }).slice(0, 40);
+    let html = '<option value="">New product (no link)</option>';
+    const linkedId = Number(r.link_product_id) || 0;
+    if (linkedId && !matches.some(function (p) { return Number(p.id) === linkedId; })) {
+      const linked = productList.find(function (p) { return Number(p.id) === linkedId; });
+      html += '<option value="' + linkedId + '" selected>' + esc((linked && linked.name) || r.link_product_name || ('Product ' + linkedId)) + ' (linked)</option>';
+    }
+    if (!matches.length && !linkedId) html += '<option value="">No matching products</option>';
+    matches.forEach(function (p) {
+      const sel = Number(p.id) === linkedId ? ' selected' : '';
+      html += '<option value="' + p.id + '"' + sel + '>' + esc(p.name) + ' (id ' + p.id + ', ' + (Number(p.stock_quantity) || 0) + ' in stock)' + (p.ean ? ' ' + esc(p.ean) : '') + '</option>';
+    });
+    return html;
+  }
+
   function renderPreview() {
     const host = el('invoice-import-preview');
     const importBtn = el('invoice-import-commit');
@@ -1127,14 +1159,15 @@
     const body = rowsInDisplayOrder().map(function (r) {
       const shop = isShopLine(r);
       const readOnlyShop = shop && r.existing_listed && !r.override_listing;
+      const linkedShop = shop && !!r.link_product_id;
       const isChild = r.disposition === 'split_child';
       const isParentWithKids = r.disposition === 'split_parent' && parentHasChildren(r.id);
       const parentRow = isChild ? rowById(r.parent_id) : null;
       const parentName = parentRow ? parentRow.name : '';
       const groupClass = rowGroupClass(r);
-      const thumb = rowThumbHtml(r, shop);
-      let nameCell = readOnlyShop
-        ? esc(r.name) + ' <span class="admin-text-small">(existing)</span>'
+      const thumb = rowThumbHtml(r, shop && !linkedShop);
+      let nameCell = (readOnlyShop || linkedShop)
+        ? esc(r.name) + ' <span class="admin-text-small">' + (linkedShop ? '(linked to ' + esc(r.link_product_name || ('product ' + r.link_product_id)) + ')' : '(existing)') + '</span>'
         : '<input type="text" class="form-input invoice-import-name" data-id="' + r.id + '" value="' + esc(r.name) + '" style="min-width:12rem;">';
       if (isChild && parentName) {
         nameCell =
@@ -1160,7 +1193,7 @@
         ? '<input type="checkbox" class="invoice-import-enrich" data-id="' + r.id + '"' + (r.enrich ? ' checked' : '') + ' aria-label="Enrich listing for ' + esc(r.name) + '">'
         : '<span class="admin-text-muted">—</span>';
       const pricePounds = r.price_pence != null ? (r.price_pence / 100).toFixed(2) : '';
-      const priceCell = !shop
+      const priceCell = !shop || linkedShop
         ? '<span class="admin-text-muted">—</span>'
         : (readOnlyShop
           ? '£' + esc(pricePounds)
@@ -1172,13 +1205,13 @@
         : '<input type="number" min="0" step="0.01" class="form-input invoice-import-cost" data-id="' + r.id + '" value="' + esc(costPounds) + '" style="width:5rem;">';
       const genCopyDisabled = r.copy_pending ? ' disabled' : '';
       const reviewCropLabel = r.image_url ? 'Adjust crop' : 'Review and crop';
-      const reviewCropBtn = r.source_image_url && shop && !readOnlyShop
+      const reviewCropBtn = r.source_image_url && shop && !readOnlyShop && !linkedShop
         ? '<button type="button" class="btn btn-secondary btn-sm invoice-import-adjust-crop" data-id="' + r.id + '">' + reviewCropLabel + '</button>'
         : '';
-      const discardSourceBtn = r.source_image_url && shop && !readOnlyShop && !r.image_url
+      const discardSourceBtn = r.source_image_url && shop && !readOnlyShop && !linkedShop && !r.image_url
         ? '<button type="button" class="btn btn-secondary btn-sm invoice-import-discard-source" data-id="' + r.id + '">Discard suggestion</button>'
         : '';
-      const shopExtras = shop && !readOnlyShop
+      const shopExtras = shop && !readOnlyShop && !linkedShop
         ? (
           '<div style="margin-top:0.35rem;">' +
           '<input type="text" class="form-input invoice-import-summary" data-id="' + r.id + '" value="' + esc(r.summary) + '" placeholder="Summary (shop card and SEO meta)" style="min-width:14rem;margin-bottom:0.25rem;">' +
@@ -1217,6 +1250,14 @@
         '<td style="padding:0.35rem;vertical-align:top;"' + (isChild ? ' class="invoice-import-child-product"' : '') + '>' + nameCell +
           '<div class="admin-text-small" style="margin-top:0.25rem;"><label>EAN <input type="text" inputmode="numeric" class="form-input invoice-import-ean" data-id="' + r.id + '" value="' + esc(r.ean || '') + '" placeholder="Enter EAN" aria-label="EAN for ' + esc(r.name) + '" style="width:9.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> · SKU ' + esc(r.sku || '—') + '</div>' +
           (shop && r.existing_listed ? '<label class="admin-text-small"><input type="checkbox" class="invoice-import-override" data-id="' + r.id + '"' + (r.override_listing ? ' checked' : '') + '> Override listing fields</label>' : '') +
+          (shop && !readOnlyShop
+            ? '<div class="admin-text-small" style="margin-top:0.25rem;">' +
+              '<label>Link to existing product <input type="text" class="form-input invoice-import-link-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
+              '<select class="form-select invoice-import-link" data-id="' + r.id + '" style="max-width:15rem;">' + linkOptionsHtml(r, '') + '</select>' +
+              (linkedShop ? ' <button type="button" class="btn btn-secondary btn-sm invoice-import-unlink" data-id="' + r.id + '">Unlink</button>' : '') +
+              '<div class="admin-text-muted" style="margin-top:0.15rem;">Linked lines just add this stock to the chosen product; no new listing is created.</div>' +
+              '</div>'
+            : '') +
           shopExtras +
         '</td>' +
         '<td style="padding:0.35rem;vertical-align:top;"><input type="number" min="1" class="form-input invoice-import-qty" data-id="' + r.id + '" value="' + esc(r.quantity) + '" style="width:4rem;"></td>' +
@@ -1345,6 +1386,17 @@
         }
         return;
       }
+      const unlinkLinkBtn = e.target.closest('.invoice-import-unlink');
+      if (unlinkLinkBtn) {
+        const row = rowById(unlinkLinkBtn.getAttribute('data-id'));
+        if (row) {
+          row.link_product_id = null;
+          row.link_product_name = '';
+          row.notes = ['Link removed; this line will create a new product'];
+          renderPreview();
+        }
+        return;
+      }
       const splitExpandBtn = e.target.closest('.invoice-import-split-expand');
       if (splitExpandBtn) {
         expandSplitForRow(splitExpandBtn.getAttribute('data-id'));
@@ -1423,6 +1475,21 @@
       }
       if (t.classList.contains('invoice-import-override')) {
         row.override_listing = t.checked;
+        renderPreview();
+        return;
+      }
+      if (t.classList.contains('invoice-import-link')) {
+        const pid = parseInt(t.value, 10);
+        if (pid > 0) {
+          const prod = productList.find(function (p) { return Number(p.id) === pid; });
+          row.link_product_id = pid;
+          row.link_product_name = prod ? String(prod.name) : ('Product ' + pid);
+          row.notes = ['Linked to ' + row.link_product_name + ': the stock from this line is added to that product'];
+        } else {
+          row.link_product_id = null;
+          row.link_product_name = '';
+          row.notes = [];
+        }
         renderPreview();
         return;
       }
@@ -1512,6 +1579,12 @@
     host.addEventListener('input', function (e) {
       const t = e.target;
       const id = t.getAttribute('data-id');
+      if (t.classList.contains('invoice-import-link-filter')) {
+        const row = rowById(id);
+        const select = host.querySelector('.invoice-import-link[data-id="' + id + '"]');
+        if (row && select) select.innerHTML = linkOptionsHtml(row, t.value);
+        return;
+      }
       if (t.classList.contains('invoice-import-description')) {
         const row = rowById(id);
         if (row) row.description = t.value;
@@ -1943,6 +2016,8 @@
           existing_listed: !!listed,
           existing_product_id: existing ? existing.id : null,
           override_listing: false,
+          link_product_id: null,
+          link_product_name: '',
           notes: ['Split from ' + parent.name],
           split_text: '',
           split_default_qty: 1,
@@ -2096,6 +2171,10 @@
       }
       return payload;
     }
+    if (r.link_product_id) {
+      payload.product_id = parseInt(r.link_product_id, 10);
+      return payload;
+    }
     if (r.existing_listed && !r.override_listing) {
       payload.product_id = r.existing_product_id;
       return payload;
@@ -2180,8 +2259,9 @@
       appendLog('Session #' + sessionId + ' created.');
 
       const linePayloads = toImport.map(function (r) { return buildLinePayload(r); });
+      let batch;
       try {
-        const batch = await api('/admin/finance/import-sessions/' + sessionId + '/lines/batch', {
+        batch = await api('/admin/finance/import-sessions/' + sessionId + '/lines/batch', {
           method: 'POST',
           body: JSON.stringify({ lines: linePayloads })
         });
@@ -2191,6 +2271,21 @@
       } catch (e) {
         appendLog('Batch import failed: ' + e.message);
         throw e;
+      }
+
+      // Stock was added to these products: optionally amend the shop stock count.
+      const amended = {};
+      (batch.lines || []).forEach(function (res, i) {
+        if (!res || res.opens_existing_stock || res.event_write_off || !res.product_id) return;
+        amended[String(res.product_id)] = {
+          product_id: res.product_id,
+          name: res.product_name || toImport[i].name,
+          stock_quantity: Number(res.stock_quantity) || 0
+        };
+      });
+      const amendList = Object.keys(amended).map(function (k) { return amended[k]; });
+      if (amendList.length && global.ShopFinance && typeof global.ShopFinance.openAmendStockQuantity === 'function') {
+        global.ShopFinance.openAmendStockQuantity(amendList);
       }
 
       setStatus('Import finished. Open the stock import session below to review.', 'ok');

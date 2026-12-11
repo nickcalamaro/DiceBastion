@@ -349,22 +349,20 @@ export async function getBooksStartDate(db) {
  */
 export async function consumeFifo(db, {
   productId, quantity, movementType = 'sale', orderId = null, orderItemId = null, reason = null, occurredAt,
-  receivedOnOrBefore = null, recordUncosted = true, tag = null
+  recordUncosted = true, tag = null
 }) {
   const when = occurredAt || new Date().toISOString()
   let remaining = Math.max(0, Number(quantity) || 0)
   let totalCost = 0
-  const dateSql = receivedOnOrBefore ? ' AND received_date <= ?' : ''
-  const dateBind = receivedOnOrBefore ? [receivedOnOrBefore] : []
 
   for (let attempt = 0; remaining > 0 && attempt < 100; attempt++) {
     const lot = await db.prepare(`
       SELECT id, quantity_remaining, unit_cost_pence
       FROM stock_lots
-      WHERE product_id = ? AND quantity_remaining > 0${dateSql}
+      WHERE product_id = ? AND quantity_remaining > 0
       ORDER BY received_date ASC, id ASC
       LIMIT 1
-    `).bind(productId, ...dateBind).first()
+    `).bind(productId).first()
     if (!lot) break
 
     const take = Math.min(remaining, Number(lot.quantity_remaining))
@@ -392,12 +390,13 @@ export async function consumeFifo(db, {
 }
 
 /**
- * Costs paid sales of a product from batches received on or before each sale.
- * Sales before `sinceDate` are left as they are. Shop stock counts are not changed.
+ * Costs paid sales of a product that still have no cost, from any stock batches,
+ * oldest batch first. Fully retrospective: sales are pre-orders in practice, so a
+ * sale is costed even when the stock arrived after it, up to the quantity received.
+ * Movements keep the sale's own date, so the cost lands in the sale's period.
+ * Shop stock counts are not changed.
  */
-export async function backfillUncostedSales(db, productId, sinceDate) {
-  const since = parseLedgerDate(sinceDate)
-  if (!since) return { units: 0, cost_pence: 0 }
+export async function backfillUncostedSales(db, productId) {
   const { results } = await db.prepare(`
     SELECT oi.id AS item_id, oi.order_id, oi.quantity,
            COALESCE(o.completed_at, o.created_at) AS sold_at,
@@ -410,9 +409,8 @@ export async function backfillUncostedSales(db, productId, sinceDate) {
     WHERE oi.product_id = ?
       AND UPPER(COALESCE(o.payment_status, '')) = 'PAID'
       AND NOT ((o.name = 'Walk-in' OR lower(o.email) = 'walk-in') AND IFNULL(o.sale_channel, '') != 'pos')
-      AND substr(COALESCE(o.completed_at, o.created_at), 1, 10) >= ?
     ORDER BY COALESCE(o.completed_at, o.created_at), o.id, oi.id
-  `).bind(productId, since).all()
+  `).bind(productId).all()
 
   let units = 0
   let costPence = 0
@@ -420,7 +418,7 @@ export async function backfillUncostedSales(db, productId, sinceDate) {
     const need = Math.max(0, Number(row.quantity) - Number(row.costed_qty))
     if (!need) continue
     const saleDay = String(row.sold_at || '').slice(0, 10)
-    if (!parseLedgerDate(saleDay) || saleDay < since) continue
+    if (!parseLedgerDate(saleDay)) continue
     const hadUncosted = Number(row.uncosted_qty) > 0
     if (hadUncosted) {
       await db.prepare(`
@@ -436,7 +434,6 @@ export async function backfillUncostedSales(db, productId, sinceDate) {
       orderId: row.order_id,
       orderItemId: row.item_id,
       occurredAt: when,
-      receivedOnOrBefore: saleDay,
       recordUncosted: false
     })
     const costed = await db.prepare(`
@@ -445,12 +442,13 @@ export async function backfillUncostedSales(db, productId, sinceDate) {
       WHERE order_item_id = ? AND movement_type = 'sale' AND lot_id IS NOT NULL
     `).bind(row.item_id).first()
     const gained = Math.max(0, Number(costed?.qty) - Number(row.costed_qty))
-    if (!gained && hadUncosted) {
+    // Whatever could not be costed stays marked, so uncosted units still show in the accounts.
+    const leftover = Math.max(0, need - gained)
+    if (leftover > 0) {
       await db.prepare(`
         INSERT INTO stock_movements (product_id, lot_id, order_id, order_item_id, movement_type, quantity, unit_cost_pence, occurred_at, reason)
         VALUES (?, NULL, ?, ?, 'sale', ?, 0, ?, 'no_cost_batch')
-      `).bind(productId, row.order_id, row.item_id, need, when).run()
-      continue
+      `).bind(productId, row.order_id, row.item_id, leftover, when).run()
     }
     units += gained
     costPence += cost
@@ -552,7 +550,8 @@ export async function receiveStock(db, input) {
     `).bind(quantity, new Date().toISOString(), productId).run()
   }
 
-  return { lot_id: lot.id, supplier_bill_id: billId }
+  const stockRow = await db.prepare('SELECT stock_quantity FROM products WHERE id = ?').bind(productId).first()
+  return { lot_id: lot.id, supplier_bill_id: billId, stock_quantity: Number(stockRow?.stock_quantity) || 0 }
 }
 
 /** Tags for write-off movements. They bucket the cost in the accounts; no per-event linking. */
@@ -1115,7 +1114,7 @@ export async function addImportLine(db, sessionId, input) {
 
   let backfill = { units: 0, cost_pence: 0 }
   if (!eventWriteOff) {
-    backfill = await backfillUncostedSales(db, product.id, session.received_date)
+    backfill = await backfillUncostedSales(db, product.id)
   }
 
   let writeOff = null
@@ -1138,9 +1137,11 @@ export async function addImportLine(db, sessionId, input) {
     line_id: line.id,
     lot_id: received.lot_id,
     product_id: product.id,
+    product_name: product.name,
     created_product: created,
     matched_existing: !created && !(productId > 0),
     opens_existing_stock: opensExistingStock,
+    stock_quantity: received.stock_quantity,
     backfilled_units: backfill.units,
     backfilled_cost_pence: backfill.cost_pence,
     filled_copy: filledCopy,
