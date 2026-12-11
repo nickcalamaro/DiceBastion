@@ -249,14 +249,14 @@ async function callMistralCopyRevision(apiKey, { title, summary, description, ma
 }
 
 /**
- * When the admin links the new product to an existing shop product for inspiration, the
- * request ends with that product's own summary/description. It may shape wording and
+ * When the admin links the new product to existing shop products for inspiration, the
+ * request ends with their own summaries/descriptions. They may shape wording and
  * tone, but never facts: claims still need a quote from the model's own search results.
  */
 const INSPIRE_GUIDE =
-  'When the request ends with a "Related shop listing", it is an existing product in our shop that this new product resembles, extends or replaces. ' +
-  'You may borrow its phrasing, structure and tone for the new listing, lightly edited into the tone above. ' +
-  'Never treat its text as fact: every factual claim in your copy still needs a claim with a quote from your own web search results, and anything only the related listing says is left out.\n\n'
+  'When the request ends with "Related shop listings", those are existing products in our shop that this new product resembles, extends or replaces. ' +
+  'You may borrow their phrasing, structure and tone for the new listing, lightly edited into the tone above. ' +
+  'Never treat their text as fact: every factual claim in your copy still needs a claim with a quote from your own web search results, and anything only the related listings say is left out.\n\n'
 
 /** Single product: one web search, then the listing JSON. */
 const LISTING_ENRICHMENT_INSTRUCTIONS =
@@ -2048,7 +2048,10 @@ function plainTextForPrompt(html) {
     .trim()
 }
 
-export function buildListingCopyUserPrompt({ name, ean, category, sku, inspire }) {
+/** Up to this many existing products can inspire one new listing's copy. */
+export const MAX_INSPIRE_PRODUCTS = 5
+
+export function buildListingCopyUserPrompt({ name, ean, category, sku, inspireProducts }) {
   const title = String(name || '').trim()
   const eanNorm = ean ? String(ean).replace(/\D/g, '') : ''
   const lines = [`Product: ${title}`]
@@ -2058,22 +2061,24 @@ export function buildListingCopyUserPrompt({ name, ean, category, sku, inspire }
   lines.push(itemCode ? `Supplier item no.: ${itemCode}` : 'Supplier item no.: none')
   const cat = category ? String(category).trim() : ''
   if (cat) lines.push(`Categories: ${cat}`)
-  const inspireSummary = inspire ? plainTextForPrompt(inspire.summary).slice(0, 500) : ''
-  const inspireDescription = inspire ? plainTextForPrompt(inspire.description).slice(0, 2000) : ''
-  if (inspire && (inspireSummary || inspireDescription)) {
-    lines.push(
-      '',
-      `Related shop listing to draw wording from (existing product "${String(inspire.name || '').trim().slice(0, 200)}"):`
-    )
-    if (inspireSummary) lines.push(`Summary: ${inspireSummary}`)
-    if (inspireDescription) lines.push(`Description: ${inspireDescription}`)
+  const inspire = (Array.isArray(inspireProducts) ? inspireProducts : []).slice(0, MAX_INSPIRE_PRODUCTS)
+  const withCopy = inspire.filter((p) => p && (plainTextForPrompt(p.summary) || plainTextForPrompt(p.description)))
+  if (withCopy.length) {
+    lines.push('', 'Related shop listings to draw wording from (existing products in our shop):')
+    for (const p of withCopy) {
+      lines.push(`- "${String(p.name || '').trim().slice(0, 200)}"`)
+      const s = plainTextForPrompt(p.summary).slice(0, 500)
+      const d = plainTextForPrompt(p.description).slice(0, 2000)
+      if (s) lines.push(`  Summary: ${s}`)
+      if (d) lines.push(`  Description: ${d}`)
+    }
   }
   lines.push('', 'Search the EAN, then the item no., then the name, stopping once the product is identified. Then return listing_enrichment JSON for this product.')
   return lines.join('\n')
 }
 
-async function callMistralWebSearchListingCopy(apiKey, { name, ean, category, sku, inspire, onProgress }) {
-  const userPrompt = buildListingCopyUserPrompt({ name, ean, category, sku, inspire })
+async function callMistralWebSearchListingCopy(apiKey, { name, ean, category, sku, inspireProducts, onProgress }) {
+  const userPrompt = buildListingCopyUserPrompt({ name, ean, category, sku, inspireProducts })
   const out = await streamMistralConversation(
     apiKey,
     {
@@ -3813,7 +3818,7 @@ export async function expandSplitFromText(apiKey, { text, default_quantity }) {
   return { success: true, lines }
 }
 
-export async function generateListingCopy(apiKey, { name, ean, category, sku, inspire }, onProgress) {
+export async function generateListingCopy(apiKey, { name, ean, category, sku, inspireProducts }, onProgress) {
   if (!apiKey) {
     return { error: 'missing_mistral_key', message: 'No Mistral API key. Set the MISTRAL_API_KEY secret on the worker.' }
   }
@@ -3830,7 +3835,7 @@ export async function generateListingCopy(apiKey, { name, ean, category, sku, in
     await onProgress(`Searching EAN ${eanNorm || 'none'} · ${title}`)
   }
   const webStarted = Date.now()
-  const researched = await callMistralWebSearchListingCopy(apiKey, { name: title, ean, category, sku, inspire, onProgress })
+  const researched = await callMistralWebSearchListingCopy(apiKey, { name: title, ean, category, sku, inspireProducts, onProgress })
   const webMs = Date.now() - webStarted
 
   if (!researched.parsed) {
@@ -3872,12 +3877,12 @@ export async function generateListingCopy(apiKey, { name, ean, category, sku, in
     claims: Array.isArray(parsed.claims) ? parsed.claims : []
   }
   const marketing = Array.isArray(parsed.source_copy) ? parsed.source_copy.map((s) => String(s || '')).filter(Boolean) : []
-  if (inspire && (inspire.summary || inspire.description)) {
-    const inspireText = [plainTextForPrompt(inspire.summary).slice(0, 500), plainTextForPrompt(inspire.description).slice(0, 2000)]
+  for (const p of (Array.isArray(inspireProducts) ? inspireProducts : []).slice(0, MAX_INSPIRE_PRODUCTS)) {
+    const inspireText = [plainTextForPrompt(p && p.summary).slice(0, 500), plainTextForPrompt(p && p.description).slice(0, 2000)]
       .filter(Boolean)
       .join(' ')
       .slice(0, 2000)
-    if (inspireText) marketing.push(`our existing listing for "${String(inspire.name || '').trim().slice(0, 200)}": ${inspireText}`)
+    if (inspireText) marketing.push(`our existing listing for "${String((p && p.name) || '').trim().slice(0, 200)}": ${inspireText}`)
   }
   const revision = await callMistralCopyRevision(apiKey, {
     title: displayName || title,
@@ -4042,23 +4047,26 @@ export function registerInvoiceImportRoutes(app, { requireAdmin, requireAccounts
     const body = await c.req.json().catch(() => null)
     if (!body) return c.json({ error: 'invalid_json' }, 400)
     const apiKey = getMistralApiKey(c)
-    // Optional existing (non-archived) product whose summary/description inspires the new listing's copy.
-    let inspire = null
-    const inspireId = parseInt(body.inspire_product_id, 10)
-    if (inspireId > 0) {
+    // Optional existing (non-archived) products whose summary/description inspires the new listing's copy.
+    let inspireProducts = []
+    const inspireIds = [...new Set(
+      (Array.isArray(body.inspire_product_ids) ? body.inspire_product_ids : [])
+        .map((id) => parseInt(id, 10))
+        .filter((id) => id > 0)
+    )].slice(0, MAX_INSPIRE_PRODUCTS)
+    if (inspireIds.length) {
       try {
-        const existing = await c.env.DB.prepare(`
-          SELECT name, summary, full_description, catalog_status FROM products WHERE id = ?
-        `).bind(inspireId).first()
-        if (existing && existing.catalog_status !== 'archived') {
-          inspire = { name: existing.name, summary: existing.summary, description: existing.full_description }
-        }
+        const { results } = await c.env.DB.prepare(`
+          SELECT name, summary, full_description, catalog_status FROM products
+          WHERE id IN (${inspireIds.map(() => '?').join(', ')}) AND catalog_status IS NOT 'archived'
+        `).bind(...inspireIds).all()
+        inspireProducts = (results || []).map((p) => ({ name: p.name, summary: p.summary, description: p.full_description }))
       } catch (e) {
         console.warn('[invoice-import/generate-copy] inspire product lookup failed:', e.message)
       }
     }
     return streamEnrichment(async (send) => {
-      const result = await generateListingCopy(apiKey, { ...body, inspire }, (message) => send({ type: 'progress', message }))
+      const result = await generateListingCopy(apiKey, { ...body, inspireProducts }, (message) => send({ type: 'progress', message }))
       if (result.error) await send({ type: 'error', error: result.error, message: result.message || result.error })
       else await send({ type: 'result', data: result })
     })

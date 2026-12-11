@@ -754,8 +754,9 @@
         override_listing: false,
         link_product_id: null,
         link_product_name: '',
-        inspire_product_id: null,
-        inspire_product_name: '',
+        link_filter: '',
+        inspire_product_ids: [],
+        inspire_filter: '',
         notes: [],
         split_text: '',
         split_default_qty: 1,
@@ -1116,16 +1117,39 @@
     );
   }
 
-  /** Options for the "link to existing product" picker on a row; the current link stays selected even when filtered out. */
-  function linkOptionsHtml(r, filter) {
+  /**
+   * Search over the full product list (the same list /admin/#products searches), matching
+   * name, EAN or id. No result cap: the filter narrows the list, so every product is reachable.
+   */
+  function productSearchMatches(filter, excludeIds) {
     const q = String(filter || '').trim().toLowerCase();
-    const matches = productList.filter(function (p) {
+    const excluded = excludeIds || new Set();
+    return productList.filter(function (p) {
       if (p.catalog_status === 'archived') return false;
+      if (excluded.has(Number(p.id))) return false;
       if (!q) return true;
       return String(p.name || '').toLowerCase().indexOf(q) !== -1
         || String(p.ean || '').indexOf(q) !== -1
         || String(p.id) === q;
-    }).slice(0, 40);
+    });
+  }
+
+  /**
+   * Above this many products an unfiltered picker would bloat the page (one select per invoice
+   * row), so it starts as a search box and fills on focus/typing. Filtered results are never capped.
+   */
+  const PICKER_FULL_LIST_LIMIT = 200;
+
+  /** Initial options for a picker select: full list for small catalogs, search placeholder otherwise. */
+  function pickerInitialOptions(r, filter, optionsFn) {
+    if (String(filter || '').trim()) return optionsFn(r, filter);
+    if (productList.length > PICKER_FULL_LIST_LIMIT) return '<option value="">Type to search…</option>';
+    return optionsFn(r, '');
+  }
+
+  /** Options for the "link to existing product" picker on a row; the current link stays selected even when filtered out. */
+  function linkOptionsHtml(r, filter) {
+    const matches = productSearchMatches(filter);
     let html = '<option value="">New product (no link)</option>';
     const linkedId = Number(r.link_product_id) || 0;
     if (linkedId && !matches.some(function (p) { return Number(p.id) === linkedId; })) {
@@ -1140,28 +1164,31 @@
     return html;
   }
 
-  /** Options for the "inspire copy from existing product" picker; optional, default None. */
+  /** Options for the "add inspiration product" picker; already-added products are excluded. */
   function inspireOptionsHtml(r, filter) {
-    const q = String(filter || '').trim().toLowerCase();
-    const matches = productList.filter(function (p) {
-      if (p.catalog_status === 'archived') return false;
-      if (!q) return true;
-      return String(p.name || '').toLowerCase().indexOf(q) !== -1
-        || String(p.ean || '').indexOf(q) !== -1
-        || String(p.id) === q;
-    }).slice(0, 40);
-    let html = '<option value="">None</option>';
-    const inspireId = Number(r.inspire_product_id) || 0;
-    if (inspireId && !matches.some(function (p) { return Number(p.id) === inspireId; })) {
-      const cur = productList.find(function (p) { return Number(p.id) === inspireId; });
-      html += '<option value="' + inspireId + '" selected>' + esc((cur && cur.name) || r.inspire_product_name || ('Product ' + inspireId)) + ' (selected)</option>';
-    }
-    if (!matches.length && !inspireId) html += '<option value="">No matching products</option>';
+    const chosen = new Set((r.inspire_product_ids || []).map(Number));
+    const matches = productSearchMatches(filter, chosen);
+    let html = '<option value="">Add product…</option>';
+    if (!matches.length) html += '<option value="">No matching products</option>';
     matches.forEach(function (p) {
-      const sel = Number(p.id) === inspireId ? ' selected' : '';
-      html += '<option value="' + p.id + '"' + sel + '>' + esc(p.name) + (p.ean ? ' ' + esc(p.ean) : '') + '</option>';
+      html += '<option value="' + p.id + '">' + esc(p.name) + (p.ean ? ' ' + esc(p.ean) : '') + '</option>';
     });
     return html;
+  }
+
+  /** Chips of the existing products whose copy will inspire this row's enrichment (max 5). */
+  function inspireChipsHtml(r) {
+    const ids = r.inspire_product_ids || [];
+    if (!ids.length) return '';
+    return '<div class="admin-flex" style="gap:0.25rem;flex-wrap:wrap;margin-top:0.25rem;">' +
+      ids.map(function (pid) {
+        const prod = productList.find(function (p) { return Number(p.id) === Number(pid); });
+        const label = prod ? String(prod.name) : ('Product ' + pid);
+        return '<span class="admin-text-small" style="border:1px solid rgb(var(--color-neutral-300));border-radius:999px;padding:0.1rem 0.5rem;background:rgba(var(--color-primary-50),0.5);">' +
+          esc(label) +
+          ' <button type="button" class="invoice-import-inspire-remove" data-id="' + r.id + '" data-pid="' + Number(pid) + '" title="Remove inspiration product" style="border:none;background:none;cursor:pointer;padding:0;">×</button></span>';
+      }).join('') +
+      '</div>';
   }
 
   function renderPreview() {
@@ -1186,6 +1213,7 @@
       const shop = isShopLine(r);
       const readOnlyShop = shop && r.existing_listed && !r.override_listing;
       const linkedShop = shop && !!r.link_product_id;
+      const inspireCount = (r.inspire_product_ids || []).length;
       const isChild = r.disposition === 'split_child';
       const isParentWithKids = r.disposition === 'split_parent' && parentHasChildren(r.id);
       const parentRow = isChild ? rowById(r.parent_id) : null;
@@ -1243,9 +1271,12 @@
           '<input type="text" class="form-input invoice-import-summary" data-id="' + r.id + '" value="' + esc(r.summary) + '" placeholder="Summary (shop card and SEO meta)" style="min-width:14rem;margin-bottom:0.25rem;">' +
           '<textarea class="form-input invoice-import-description" data-id="' + r.id + '" rows="2" placeholder="Description" style="min-width:14rem;font-size:0.8125rem;">' + esc(r.description) + '</textarea>' +
           '<div class="admin-text-small" style="margin-top:0.25rem;">' +
-          '<label>Inspire copy from existing product <input type="text" class="form-input invoice-import-inspire-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
-          '<select class="form-select invoice-import-inspire" data-id="' + r.id + '" style="max-width:15rem;">' + inspireOptionsHtml(r, '') + '</select>' +
-          '<div class="admin-text-muted" style="margin-top:0.15rem;">Optional. Its summary and description can shape the wording of this new product\'s listing; facts still come from web sources.</div>' +
+          inspireChipsHtml(r) +
+          (inspireCount < 5
+            ? '<label>Inspire copy from existing product <input type="text" class="form-input invoice-import-inspire-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" value="' + esc(r.inspire_filter || '') + '" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
+              '<select class="form-select invoice-import-inspire" data-id="' + r.id + '" style="max-width:15rem;">' + pickerInitialOptions(r, r.inspire_filter, inspireOptionsHtml) + '</select>'
+            : '<div class="admin-text-muted">Up to 5 inspiration products.</div>') +
+          '<div class="admin-text-muted" style="margin-top:0.15rem;">Optional. Their summaries and descriptions can shape the wording of this new product\'s listing; facts still come from web sources.</div>' +
           '</div>' +
           '<div class="admin-flex" style="gap:0.35rem;flex-wrap:wrap;margin-top:0.25rem;">' +
           '<button type="button" class="btn btn-secondary btn-sm invoice-import-upload" data-id="' + r.id + '">Upload image</button>' +
@@ -1283,8 +1314,8 @@
           (shop && r.existing_listed ? '<label class="admin-text-small"><input type="checkbox" class="invoice-import-override" data-id="' + r.id + '"' + (r.override_listing ? ' checked' : '') + '> Override listing fields</label>' : '') +
           (shop && !readOnlyShop
             ? '<div class="admin-text-small" style="margin-top:0.25rem;">' +
-              '<label>Link to existing product <input type="text" class="form-input invoice-import-link-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
-              '<select class="form-select invoice-import-link" data-id="' + r.id + '" style="max-width:15rem;">' + linkOptionsHtml(r, '') + '</select>' +
+              '<label>Link to existing product <input type="text" class="form-input invoice-import-link-filter" data-id="' + r.id + '" placeholder="Name, EAN or id" value="' + esc(r.link_filter || '') + '" style="width:8.5rem;display:inline-block;padding:0.2rem 0.4rem;"></label> ' +
+              '<select class="form-select invoice-import-link" data-id="' + r.id + '" style="max-width:15rem;">' + pickerInitialOptions(r, r.link_filter, linkOptionsHtml) + '</select>' +
               (linkedShop ? ' <button type="button" class="btn btn-secondary btn-sm invoice-import-unlink" data-id="' + r.id + '">Unlink</button>' : '') +
               '<div class="admin-text-muted" style="margin-top:0.15rem;">Linked lines just add this stock to the chosen product; no new listing is created.</div>' +
               '</div>'
@@ -1428,6 +1459,16 @@
         }
         return;
       }
+      const inspireRemoveBtn = e.target.closest('.invoice-import-inspire-remove');
+      if (inspireRemoveBtn) {
+        const row = rowById(inspireRemoveBtn.getAttribute('data-id'));
+        const pid = Number(inspireRemoveBtn.getAttribute('data-pid'));
+        if (row) {
+          row.inspire_product_ids = (row.inspire_product_ids || []).filter(function (x) { return Number(x) !== pid; });
+          renderPreview();
+        }
+        return;
+      }
       const splitExpandBtn = e.target.closest('.invoice-import-split-expand');
       if (splitExpandBtn) {
         expandSplitForRow(splitExpandBtn.getAttribute('data-id'));
@@ -1526,14 +1567,10 @@
       }
       if (t.classList.contains('invoice-import-inspire')) {
         const pid = parseInt(t.value, 10);
-        if (pid > 0) {
-          const prod = productList.find(function (p) { return Number(p.id) === pid; });
-          row.inspire_product_id = pid;
-          row.inspire_product_name = prod ? String(prod.name) : ('Product ' + pid);
-        } else {
-          row.inspire_product_id = null;
-          row.inspire_product_name = '';
+        if (pid > 0 && (row.inspire_product_ids || []).length < 5 && !(row.inspire_product_ids || []).some(function (x) { return Number(x) === pid; })) {
+          row.inspire_product_ids = (row.inspire_product_ids || []).concat([pid]);
         }
+        renderPreview();
         return;
       }
       if (t.classList.contains('invoice-import-name')) {
@@ -1619,18 +1656,37 @@
       }
     });
 
+    // Focus a search box: fill its picker with the (unfiltered or current) full list if it only holds the placeholder.
+    host.addEventListener('focusin', function (e) {
+      const t = e.target;
+      if (!t.classList || !t.getAttribute) return;
+      const id = t.getAttribute('data-id');
+      if (!id) return;
+      const row = rowById(id);
+      if (!row) return;
+      if (t.classList.contains('invoice-import-link-filter')) {
+        const select = host.querySelector('.invoice-import-link[data-id="' + id + '"]');
+        if (select && select.options.length <= 1) select.innerHTML = linkOptionsHtml(row, row.link_filter || '');
+      } else if (t.classList.contains('invoice-import-inspire-filter')) {
+        const select = host.querySelector('.invoice-import-inspire[data-id="' + id + '"]');
+        if (select && select.options.length <= 1) select.innerHTML = inspireOptionsHtml(row, row.inspire_filter || '');
+      }
+    });
+
     host.addEventListener('input', function (e) {
       const t = e.target;
       const id = t.getAttribute('data-id');
       if (t.classList.contains('invoice-import-link-filter')) {
         const row = rowById(id);
         const select = host.querySelector('.invoice-import-link[data-id="' + id + '"]');
+        if (row) row.link_filter = t.value;
         if (row && select) select.innerHTML = linkOptionsHtml(row, t.value);
         return;
       }
       if (t.classList.contains('invoice-import-inspire-filter')) {
         const row = rowById(id);
         const select = host.querySelector('.invoice-import-inspire[data-id="' + id + '"]');
+        if (row) row.inspire_filter = t.value;
         if (row && select) select.innerHTML = inspireOptionsHtml(row, t.value);
         return;
       }
@@ -1819,8 +1875,12 @@
     } else if (data.image_rejected) {
       note += '; no image found (' + data.image_rejected + ')';
     }
-    if (row.inspire_product_id) {
-      note += '; wording inspired by ' + (row.inspire_product_name || ('product ' + row.inspire_product_id));
+    if (row.inspire_product_ids && row.inspire_product_ids.length) {
+      const names = row.inspire_product_ids.map(function (pid) {
+        const prod = productList.find(function (p) { return Number(p.id) === Number(pid); });
+        return prod ? String(prod.name) : ('product ' + pid);
+      });
+      note += '; wording inspired by ' + names.join(', ');
     }
     row.notes = [note];
     return { secs: secs, srcLabel: srcLabel };
@@ -1852,7 +1912,7 @@
           ean: row.ean || null,
           sku: row.sku || null,
           category: row.category || null,
-          inspire_product_id: row.inspire_product_id ? parseInt(row.inspire_product_id, 10) : null
+          inspire_product_ids: (row.inspire_product_ids || []).map(function (x) { return parseInt(x, 10); }).filter(function (x) { return x > 0; }).slice(0, 5)
         })
       }, function (message) { log(message); });
       const meta = applyEnrichmentApiResult(row, data);
@@ -2071,8 +2131,9 @@
           override_listing: false,
           link_product_id: null,
           link_product_name: '',
-          inspire_product_id: null,
-          inspire_product_name: '',
+          link_filter: '',
+          inspire_product_ids: [],
+          inspire_filter: '',
           notes: ['Split from ' + parent.name],
           split_text: '',
           split_default_qty: 1,

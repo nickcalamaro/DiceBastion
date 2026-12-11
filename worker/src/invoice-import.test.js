@@ -1066,30 +1066,44 @@ describe('copy revision pass', () => {
   })
 })
 
-describe('listing copy prompt with an existing product as inspiration', () => {
-  it('includes the related shop listing text when inspire is given', () => {
+describe('listing copy prompt with existing products as inspiration', () => {
+  it('includes each related shop listing text when inspireProducts are given', () => {
     const prompt = buildListingCopyUserPrompt({
       name: 'New card sleeves',
       ean: '5055453000000',
       sku: 'ABC-1',
       category: 'Card sleeves',
-      inspire: {
-        name: 'Existing sleeves',
-        summary: 'Existing summary line',
-        description: '<p>Existing <strong>description</strong> paragraph.</p>'
-      }
+      inspireProducts: [
+        {
+          name: 'Existing sleeves',
+          summary: 'Existing summary line',
+          description: '<p>Existing <strong>description</strong> paragraph.</p>'
+        },
+        { name: 'Similar mat', summary: 'Mat summary', description: 'Mat description' }
+      ]
     })
     expect(prompt).toContain('Product: New card sleeves')
-    expect(prompt).toContain('Related shop listing to draw wording from (existing product "Existing sleeves"):')
+    expect(prompt).toContain('Related shop listings to draw wording from (existing products in our shop):')
+    expect(prompt).toContain('- "Existing sleeves"')
     expect(prompt).toContain('Summary: Existing summary line')
     expect(prompt).toContain('Description: Existing description paragraph.')
+    expect(prompt).toContain('- "Similar mat"')
+    expect(prompt).toContain('Summary: Mat summary')
     expect(prompt).not.toContain('<strong>')
   })
 
-  it('omits the related listing section when inspire has no copy', () => {
-    const prompt = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null, inspire: { name: 'Empty product', summary: null, description: null } })
-    expect(prompt).not.toContain('Related shop listing')
+  it('caps inspiration products at five and skips ones with no copy', () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ name: `Product ${i + 1}`, summary: `Summary ${i + 1}`, description: null }))
+    const prompt = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null, inspireProducts: [...many, { name: 'Empty', summary: null, description: null }] })
+    expect(prompt).toContain('- "Product 5"')
+    expect(prompt).not.toContain('- "Product 6"')
+    expect(prompt).not.toContain('- "Empty"')
+  })
+
+  it('omits the related listings section when there is nothing to inspire from', () => {
+    const prompt = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null, inspireProducts: [{ name: 'Empty product', summary: null, description: null }] })
+    expect(prompt).not.toContain('Related shop listings')
     const without = buildListingCopyUserPrompt({ name: 'New game', ean: null, sku: null, category: null })
-    expect(without).not.toContain('Related shop listing')
+    expect(without).not.toContain('Related shop listings')
   })
 })

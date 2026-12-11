@@ -1425,13 +1425,14 @@
 
   function productOptions(products, filter) {
     const q = String(filter || '').trim().toLowerCase();
+    // Full list, no cap: the filter is the search (same pattern as /admin/#products).
     const matches = products.filter(function (p) {
       if (p.catalog_status === 'archived') return false;
       if (!q) return true;
       return String(p.name || '').toLowerCase().indexOf(q) !== -1
         || String(p.ean || '').indexOf(q) !== -1
         || String(p.id) === q;
-    }).slice(0, 40);
+    });
     if (!matches.length) return '<option value="">No matching products</option>';
     return matches.map(function (p) {
       const stock = Number(p.stock_quantity) || 0;
