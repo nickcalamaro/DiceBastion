@@ -6768,17 +6768,33 @@ app.get('/events/:slug', async c => {
 
     await ensureEventSeriesSchema(c.env.DB)
     const resolved = await resolvePublicEventBySlug(c.env.DB, slug)
+    const accept = c.req.header('Accept') || ''
+    const wantsHtml = accept.includes('text/html') && !accept.includes('application/json')
+    const host = c.req.header('Host') || ''
     if (resolved.error === 'not_found') {
-      return Response.redirect('https://dicebastion.com/events/', 302)
+      // Inactive (cancelled/archived) events get a 410 so Google deindexes and
+      // stops recrawling; unknown slugs get a clean 404. A redirect to /events/
+      // would be treated as a soft 404.
+      const row = await c.env.DB.prepare('SELECT is_active FROM events WHERE slug = ?').bind(slug).first()
+      if (row && Number(row.is_active) === 0) {
+        return new Response(await gonePageBody('main'), {
+          status: 410,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=86400' }
+        })
+      }
+      if (wantsHtml) {
+        return new Response(notFoundPageHtml('event', 'https://dicebastion.com/events/', 'View all events'), {
+          status: 404,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }
+        })
+      }
+      return c.json({ error: 'not_found' }, 404)
     }
     if (resolved.error === 'event_ended') {
       return c.json({ error: 'event_ended' }, 404)
     }
 
     const publicEvent = resolved.event
-    const accept = c.req.header('Accept') || ''
-    const wantsHtml = accept.includes('text/html') && !accept.includes('application/json')
-    const host = c.req.header('Host') || ''
     if (wantsHtml || host.includes('dicebastion.com')) {
       const html = generateEventSeoPage(publicEvent)
       return new Response(html, {
@@ -9569,6 +9585,7 @@ app.get('/products/sitemap.xml', async c => {
       SELECT slug, updated_at, category, stock_quantity FROM products
       WHERE is_active = 1
         AND IFNULL(is_card, 0) = 0
+        AND COALESCE(catalog_status, 'listed') != 'archived'
         AND slug IS NOT NULL AND TRIM(slug) != ''
       ORDER BY updated_at DESC
     `).all()
@@ -9639,6 +9656,7 @@ app.get('/products/sitemap-images.xml', async c => {
       FROM products
       WHERE is_active = 1
         AND IFNULL(is_card, 0) = 0
+        AND COALESCE(catalog_status, 'listed') != 'archived'
         AND slug IS NOT NULL AND TRIM(slug) != ''
       ORDER BY name ASC
     `).all()
@@ -9806,6 +9824,35 @@ app.get('/products/category/:name', async c => {
 })
 
 // ---------- Product SEO route (by slug) ----------
+// The real 410 page lives in the Hugo sites (content/410.md and
+// shop/content/410.md) and is served at /410 on each site by the Pages origin.
+// Removed event/product URLs answer with a 410 status (so Google deindexes
+// them) and use that same page as the body, fetched from the origin and cached.
+const GONE_PAGE_CACHE = { main: { html: '', expiresAt: 0 }, shop: { html: '', expiresAt: 0 } }
+async function gonePageBody(site) {
+  const url = site === 'shop' ? 'https://shop.dicebastion.com/410/' : 'https://dicebastion.com/410/'
+  const entry = GONE_PAGE_CACHE[site]
+  if (entry.html && Date.now() < entry.expiresAt) return entry.html
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'DiceBastion-worker/1', Accept: 'text/html' } })
+    if (res.ok) {
+      const html = await res.text()
+      GONE_PAGE_CACHE[site] = { html, expiresAt: Date.now() + 5 * 60 * 1000 }
+      return html
+    }
+  } catch (_) { /* fall through to minimal body */ }
+  const noun = site === 'shop' ? 'product' : 'event'
+  const home = site === 'shop' ? 'https://shop.dicebastion.com/' : 'https://dicebastion.com/'
+  const label = site === 'shop' ? 'Back to the shop' : 'Back to Dice Bastion'
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>No longer available</title></head><body><p>This ${noun} is no longer available. <a href="${home}">${label}</a></p></body></html>`
+}
+
+function notFoundPageHtml(kind, homeUrl, homeLabel) {
+  const noun = kind === 'event' ? 'event' : 'product'
+  const title = noun.charAt(0).toUpperCase() + noun.slice(1)
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} not found | Dice Bastion</title></head><body style="font-family:system-ui,sans-serif;background:#1a1a2e;color:#e0e0e0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:2rem"><h1 style="font-size:1.4rem">Sorry, this ${noun} could not be found</h1><p style="color:#808090;margin:.75rem 0 1.25rem">The page you were looking for does not exist.</p><p><a style="color:#a78bfa" href="${homeUrl}">${homeLabel}</a></p></body></html>`
+}
+
 app.get('/products/:slug', async (c, next) => {
   try {
     const slug = c.req.param('slug')
@@ -9817,6 +9864,24 @@ app.get('/products/:slug', async (c, next) => {
       'SELECT * FROM products WHERE slug = ? AND is_active = 1 AND IFNULL(is_card, 0) = 0'
     ).bind(slug).first()
     if (!product || isDrinksProduct(product)) {
+      // Permanently removed products (archived/deactivated) get a 410 so Google
+      // deindexes them and stops recrawling; unknown slugs get a clean 404.
+      // Redirecting these to the shop home would be treated as a soft 404.
+      const anyRow = await c.env.DB.prepare(
+        'SELECT is_active, catalog_status FROM products WHERE slug = ?'
+      ).bind(slug).first()
+      if (anyRow && (Number(anyRow.is_active) === 0 || (anyRow.catalog_status || 'listed') === 'archived')) {
+        return new Response(await gonePageBody('shop'), {
+          status: 410,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=86400' }
+        })
+      }
+      if (!anyRow) {
+        return new Response(notFoundPageHtml('product', 'https://shop.dicebastion.com/', 'Back to the shop'), {
+          status: 404,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }
+        })
+      }
       return Response.redirect('https://shop.dicebastion.com/', 302)
     }
 
@@ -13164,6 +13229,7 @@ async function processSeoFreshness(env) {
       const { results } = await env.DB.prepare(`
         SELECT slug, category FROM products
         WHERE is_active = 1 AND IFNULL(is_card, 0) = 0
+          AND COALESCE(catalog_status, 'listed') != 'archived'
           AND slug IS NOT NULL AND TRIM(slug) != ''
           ${since || ''}
         ORDER BY updated_at DESC
@@ -13182,6 +13248,7 @@ async function processSeoFreshness(env) {
         SELECT category FROM products
         WHERE is_active = 1
           AND IFNULL(is_card, 0) = 0
+          AND COALESCE(catalog_status, 'listed') != 'archived'
           AND COALESCE(show_in_shop, 1) = 1
           ${since || ''}
         ORDER BY updated_at DESC

@@ -42,3 +42,6 @@ worker/dist-check/
 
 # ReferenceDocs
 .github/instructions/ReferenceDocs/
+
+# Wrangler local build/dev artifacts (regenerated on every deploy/dev run)
+.wrangler/
