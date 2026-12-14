@@ -27,13 +27,23 @@ export default defineWorkersConfig({
               // Mock responses for common payment endpoints
               if (path.includes('/checkout')) {
                 return new Response(JSON.stringify({
+                  id: 'test-checkout-id',
                   checkoutId: 'test-checkout-id',
                   orderRef: 'test-order-ref'
                 }), {
                   headers: { 'Content-Type': 'application/json' }
                 })
               }
-              
+
+              if (path.includes('/internal/charge')) {
+                return new Response(JSON.stringify({
+                  id: 'test-payment-id',
+                  status: 'PAID'
+                }), {
+                  headers: { 'Content-Type': 'application/json' }
+                })
+              }
+
               return new Response(JSON.stringify({ ok: true }), {
                 headers: { 'Content-Type': 'application/json' }
               })

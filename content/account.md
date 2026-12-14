@@ -137,6 +137,24 @@ Go to Login
 <a href="/memberships" style="padding: 0.75rem 1.5rem; background: rgb(var(--color-primary-600)); color: white; border: none; border-radius: 6px; font-weight: 600; text-decoration: none; display: inline-block;">
     Renew Membership
 </a>
+<div id="reactivate-section" style="display: none; margin-top: 1.5rem; padding: 1rem; border: 1px solid rgb(var(--color-neutral-200)); border-radius: 8px; text-align: left;">
+    <h4 style="margin: 0 0 0.5rem 0; font-size: 1rem; font-weight: 600;">Reactivate your membership</h4>
+    <p class="text-muted" style="margin: 0 0 0.5rem 0; font-size: 0.875rem;" id="reactivate-description"></p>
+    <p style="margin: 0 0 1rem 0; font-size: 0.875rem;" id="reactivate-card-info"></p>
+    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+        <button id="reactivate-saved-card-btn" style="padding: 0.5rem 1rem; background: rgb(var(--color-primary-600)); color: white; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 0.875rem;">
+            Reactivate with saved card
+        </button>
+        <button id="reactivate-new-card-btn" style="padding: 0.5rem 1rem; background: white; color: rgb(var(--color-primary-700)); border: 1px solid rgb(var(--color-primary-600)); border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 0.875rem;">
+            Use a different card
+        </button>
+    </div>
+    <div id="sumup-reactivate-container" style="display: none; margin-top: 1.5rem;">
+        <h4 style="margin: 0 0 1rem 0; font-size: 0.875rem; font-weight: 600;">Enter your card details</h4>
+        <div id="sumup-reactivate-widget"></div>
+    </div>
+    <div id="reactivate-message" style="display: none; margin-top: 1rem; padding: 0.75rem; border-radius: 6px; font-size: 0.875rem;"></div>
+</div>
 </div>
 <div id="membership-inactive-new" style="display: none; text-align: center; padding: 2rem;">
 <div style="font-size: 3rem; margin-bottom: 1rem;">🎫</div>
@@ -489,11 +507,31 @@ expiredSection.style.display = 'block';
 newSection.style.display = 'none';
 const planEl = document.getElementById('expired-membership-plan');
 const dateEl = document.getElementById('expired-membership-date');
+const planName = MEMBERSHIP_PLAN_NAMES[expiredMembership.plan] || expiredMembership.plan;
 if (planEl) {
-    planEl.textContent = MEMBERSHIP_PLAN_NAMES[expiredMembership.plan] || expiredMembership.plan;
+    planEl.textContent = planName;
 }
 if (dateEl) {
     dateEl.textContent = formatMembershipDate(expiredMembership.end_date);
+}
+
+// Reactivation panel: offer the saved card (if any) or a new card
+const reactivateSection = document.getElementById('reactivate-section');
+if (reactivateSection) {
+    reactivateSection.style.display = 'block';
+    const descEl = document.getElementById('reactivate-description');
+    if (descEl) {
+        descEl.textContent = `Reactivate your ${planName} membership now. We will charge one ${planName} payment today and your membership will be active immediately.`;
+    }
+    const cardInfoEl = document.getElementById('reactivate-card-info');
+    const savedCardBtn = document.getElementById('reactivate-saved-card-btn');
+    if (data.payment_instrument) {
+        if (cardInfoEl) cardInfoEl.textContent = `Saved card: ${data.payment_instrument.card_type || 'Card'} ending in ${data.payment_instrument.last_4}`;
+        if (savedCardBtn) savedCardBtn.style.display = 'inline-block';
+    } else {
+        if (cardInfoEl) cardInfoEl.textContent = 'No saved card on file. You can add one below.';
+        if (savedCardBtn) savedCardBtn.style.display = 'none';
+    }
 }
 } else if (expiredSection && newSection) {
 expiredSection.style.display = 'none';
@@ -520,6 +558,9 @@ setupAutoRenewalListeners();
 
 // Set up renewal failure listeners
 setupRenewalFailureListeners();
+
+// Set up reactivation listeners (expired membership panel)
+setupReactivationListeners();
 
 // Tickets
 renderTickets(data.tickets);
@@ -1148,6 +1189,138 @@ if (updateCardBtn) {
         updateCardBtn.disabled = false;
         updateCardBtn.textContent = originalText;
     }
+    });
+}
+}
+
+// Reactivation flow for expired memberships: charge the saved card, or mount the
+// SumUp widget for a new card and charge after tokenization confirms.
+function setupReactivationListeners() {
+const savedBtn = document.getElementById('reactivate-saved-card-btn');
+const newBtn = document.getElementById('reactivate-new-card-btn');
+const messageEl = document.getElementById('reactivate-message');
+const sumupContainer = document.getElementById('sumup-reactivate-container');
+
+function showMessage(text, kind) {
+    if (!messageEl) return;
+    const colors = {
+        info: ['#dbeafe', '#1e40af'],
+        ok: ['#d1fae5', '#065f46'],
+        err: ['#fee2e2', '#991b1b'],
+        warn: ['#fef3c7', '#92400e']
+    };
+    const c = colors[kind] || colors.info;
+    messageEl.textContent = text;
+    messageEl.style.background = c[0];
+    messageEl.style.color = c[1];
+    messageEl.style.display = 'block';
+}
+
+async function startReactivation(newCard) {
+    const sessionToken = utils.session.get();
+    try {
+        showMessage('Processing...', 'info');
+        const response = await fetch(`${API_BASE}/account/reactivate-membership`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Session-Token': sessionToken },
+            body: JSON.stringify({ new_card: newCard })
+        });
+        const data = await response.json();
+
+        if (response.ok && data.success) {
+            const until = data.new_end_date
+                ? ` until ${new Date(data.new_end_date).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' })}`
+                : '';
+            Modal.alert({
+                title: 'Membership reactivated',
+                message: `Payment successful. Your membership is active again${until}.`,
+                buttonText: 'Done',
+                onClose: () => loadAccountData()
+            });
+            return;
+        }
+
+        if (data.requires_payment_setup) {
+            showMessage('Please add your card details below. You will be charged today to reactivate your membership.', 'info');
+            if (sumupContainer) sumupContainer.style.display = 'block';
+            await window.utils.loadSumUpSdk();
+            window.sumUpReactivateInstance = await SumUpCard.mount({
+                id: 'sumup-reactivate-widget',
+                checkoutId: data.checkout_id,
+                locale: 'en-GB',
+                country: 'GB',
+                onResponse: async (type, body) => {
+                    if (type === 'success') {
+                        showMessage('Verifying card and processing payment...', 'info');
+                        if (sumupContainer) sumupContainer.style.display = 'none';
+                        let attempts = 0;
+                        const maxAttempts = 30;
+                        const pollInterval = setInterval(async () => {
+                            attempts++;
+                            try {
+                                const confirmResponse = await fetch(
+                                    `${API_BASE}/account/confirm-payment-setup?orderRef=${data.order_ref}`,
+                                    { headers: { 'X-Session-Token': sessionToken } }
+                                );
+                                const confirmData = await confirmResponse.json();
+                                if (confirmData.success && confirmData.status === 'completed') {
+                                    clearInterval(pollInterval);
+                                    const until = confirmData.new_end_date
+                                        ? ` until ${new Date(confirmData.new_end_date).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' })}`
+                                        : '';
+                                    Modal.alert({
+                                        title: 'Membership reactivated',
+                                        message: `Your card was saved and payment was successful. Your membership is active again${until}.`,
+                                        buttonText: 'Done',
+                                        onClose: () => loadAccountData()
+                                    });
+                                } else if (confirmData.success === false || confirmData.status === 'failed') {
+                                    clearInterval(pollInterval);
+                                    showMessage(confirmData.message || 'Payment failed. Please try a different card.', 'err');
+                                } else if (attempts >= maxAttempts) {
+                                    clearInterval(pollInterval);
+                                    showMessage('Setup timed out. Please refresh and try again.', 'err');
+                                }
+                            } catch (e) {
+                                if (attempts >= maxAttempts) {
+                                    clearInterval(pollInterval);
+                                    showMessage('Error verifying payment. Please refresh and try again.', 'err');
+                                }
+                            }
+                        }, 1000);
+                    } else if (type === 'error' || type === 'fail') {
+                        showMessage(`Card error: ${body?.message || 'Please try again.'}`, 'err');
+                        if (sumupContainer) sumupContainer.style.display = 'none';
+                    } else if (type === 'cancel') {
+                        showMessage('Card entry cancelled. You can try again when ready.', 'warn');
+                        if (sumupContainer) sumupContainer.style.display = 'none';
+                    } else {
+                        showMessage('Please complete the verification above...', 'info');
+                    }
+                }
+            });
+            return;
+        }
+
+        throw new Error(data.message || data.error || 'Reactivation failed. Please try again.');
+    } catch (error) {
+        showMessage(error.message || 'Reactivation failed. Please try again or contact support.', 'err');
+    }
+}
+
+if (savedBtn) {
+    savedBtn.addEventListener('click', async () => {
+        savedBtn.disabled = true;
+        await startReactivation(false);
+        savedBtn.disabled = false;
+    });
+}
+
+if (newBtn) {
+    newBtn.addEventListener('click', async () => {
+        newBtn.disabled = true;
+        await startReactivation(true);
+        newBtn.disabled = false;
     });
 }
 }

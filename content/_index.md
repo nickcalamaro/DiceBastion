@@ -56,12 +56,12 @@ description: Gibraltar's hub for board games, wargames, TCGs and RPGs. Buy MTG, 
 
 </div>
 
-<!-- Shop categories — copy mirrors the admin category SEO text for MTG, Riftbound, F&B and Board Games -->
+<!-- Shop categories: copy mirrors the admin category SEO text for MTG, Riftbound, F&B and Board Games -->
 <div class="homepage-section">
   <h2 class="homepage-section-title">Buy TCGs and board games in Gibraltar</h2>
-  <p><strong><a href="https://shop.dicebastion.com/products/category/riftbound">Riftbound</a>:</strong> pick up <a href="https://shop.dicebastion.com/products/category/riftbound">Riftbound packs, decks and accessories</a> right here in Gibraltar. Support our local TCG community and jump into weekly Riftbound events, league nights and casual play at Dice Bastion — we're an official Riftbound Play Store.</p>
-  <p><strong><a href="https://shop.dicebastion.com/products/category/magic-the-gathering">Magic: The Gathering</a>:</strong> pick up <a href="https://shop.dicebastion.com/products/category/magic-the-gathering">MTG packs, decks and accessories</a> right here in Gibraltar and come join our events and weekly Friday Night Magic — we're an official WPN Store. You can also browse <a href="https://shop.dicebastion.com/cards/">MTG and Riftbound singles for sale</a>.</p>
-  <p><strong><a href="https://shop.dicebastion.com/products/category/flesh-blood">Flesh &amp; Blood</a>:</strong> <a href="https://shop.dicebastion.com/products/category/flesh-blood">buy Flesh &amp; Blood decks, packs and accessories in Gibraltar</a> — the world's premier competitive TCG, built around local community. We're a Flesh &amp; Blood Gem Store.</p>
+  <p>As Gibraltar's only official <a href="https://shop.dicebastion.com/products/category/riftbound">Riftbound</a> Play Store, at Dice Bastion you can <a href="https://shop.dicebastion.com/products/category/riftbound">buy Riftbound packs, decks and accessories</a> right here in Gibraltar. Support our local TCG community and jump into weekly Riftbound events, league nights and casual play.</p>
+  <p>As an official <a href="https://shop.dicebastion.com/products/category/magic-the-gathering">Magic: The Gathering</a> WPN Store, at Dice Bastion you can <a href="https://shop.dicebastion.com/products/category/magic-the-gathering">buy MTG packs, decks and accessories</a> right here in Gibraltar and come join our events and weekly Friday Night Magic. You can also browse <a href="https://shop.dicebastion.com/cards/">MTG and Riftbound singles for sale</a>.</p>
+  <p>As a <a href="https://shop.dicebastion.com/products/category/flesh-blood">Flesh &amp; Blood</a> Gem Store, at Dice Bastion you can <a href="https://shop.dicebastion.com/products/category/flesh-blood">buy Flesh &amp; Blood decks, packs and accessories in Gibraltar</a>. The world's premier competitive TCG, built around local community.</p>
   <p><strong><a href="https://shop.dicebastion.com/products/category/board-games">Board games</a>:</strong> browse <a href="https://shop.dicebastion.com/products/category/board-games">board games in Gibraltar</a> at the <a href="https://shop.dicebastion.com">Dice Bastion shop</a>.</p>
 </div>
 
@@ -106,7 +106,7 @@ description: Gibraltar's hub for board games, wargames, TCGs and RPGs. Buy MTG, 
     <div class="find-us-map-ratio">
       <iframe
         src="https://maps.google.com/maps?q=Gibraltar+Warhammer+Club&output=embed"
-        title="Dice Bastion — Casemates Vaults, Gibraltar"
+        title="Dice Bastion, Casemates Vaults, Gibraltar"
         loading="lazy"
         allowfullscreen>
       </iframe>
