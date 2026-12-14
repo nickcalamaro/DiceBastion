@@ -1,37 +1,62 @@
 ---
-title: "Riftbound in Gibraltar"
-description: "Play Riftbound in Gibraltar at Dice Bastion. Nexus Nights and weekly play at Casemates Vaults, plus Riftbound product in our online shop."
-summary: "Riftbound nights in Gibraltar at Dice Bastion, with product available via our online shop."
+title: "Riftbound Gibraltar"
+description: "Play and buy Riftbound in Gibraltar at Dice Bastion, the official Riftbound Play Store. Weekly Nexus Nights at Casemates Vaults, plus packs, decks and singles in our shop."
+summary: "Riftbound in Gibraltar: weekly play at Dice Bastion, plus Riftbound packs, decks and accessories in our Gibraltar shop."
 showHero: false
 showDate: false
 showReadingTime: false
 layout: simple
 keywords:
   - Riftbound Gibraltar
+  - buy Riftbound Gibraltar
+  - play Riftbound in Gibraltar
+  - Riftbound events Gibraltar
+  - Riftbound TCG Gibraltar
+  - League of Legends TCG Gibraltar
   - Riftbound Nexus Night
-  - TCG Gibraltar
   - Dice Bastion
 type: "page"
 ---
 
-**Riftbound** has a proper home at Dice Bastion. If you want to play in Gibraltar (Nexus Nights, casual games, or finding other local players), you're in the right place.
+**Riftbound Gibraltar: Dice Bastion is Gibraltar's official Riftbound Play Store.** Whether you want to play Riftbound in Gibraltar, find weekly Riftbound events, or buy Riftbound packs, decks and accessories, you're in the right place.
 
-We run sessions at **Unit 23a Casemates Vaults**, Casemates Square. On **Thursdays from 6pm** we're open to everyone. Members can book tables on other days too.
+## Play Riftbound in Gibraltar
 
-## Events
+We run Riftbound every **Thursday from 6pm** at **Unit 23a Casemates Vaults, Casemates Square, Gibraltar GX11 1AA**. No booking needed on Thursdays, just turn up. Members can [book a table](/bookings/) on other days too.
 
-We currently run Riftbound every Thursday at the [Gibraltar Warhammer Club](/about/). We also have regular tournaments and pre-releases so make sure to check out our [events calendar](/events/) to see what else is coming up.
+We host regular Riftbound Nexus Nights, tournaments and pre-releases. Check the [events calendar](/events/) to see what's on. New players are always welcome; come along and we'll get you playing.
 
-Whether you're a new player or already have a tuned deck, we'd love for you to come join us and help grow the local scene for this awesome TCG!
+## Buy Riftbound in Gibraltar
 
-## Shop
+You can buy Riftbound in Gibraltar from our online shop:
 
-Riftbound packs, boxes and accessories are available through the [Dice Bastion shop](https://shop.dicebastion.com):
-
-- [Riftbound products](https://shop.dicebastion.com/products/category/riftbound)
+- [Riftbound products](https://shop.dicebastion.com/products/category/riftbound): packs, decks, booster boxes and accessories
 - [Full shop](https://shop.dicebastion.com)
-- [Trade in your singles for store credit](https://shop.dicebastion.com/sell-cards/)
+- [Sell your singles for store credit](https://shop.dicebastion.com/sell-cards/)
 
-## More TCGs
+## New to Riftbound?
 
-We also run a lot of **Magic the Gathering**. See [Magic the Gathering in Gibraltar](/magic-the-gathering/) or the main [TCGs page](/tcgs/) for the full picture.
+Riftbound is the League of Legends trading card game. If you've never played a TCG before, our Thursday nights are the easiest way to start: bring nothing, learn the basics, and play some games with the local community.
+
+## More TCGs in Gibraltar
+
+We also run a lot of **Magic: The Gathering**. See [Magic the Gathering in Gibraltar](/magic-the-gathering/) or the main [TCGs page](/tcgs/) for the full picture.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "LocalBusiness",
+  "name": "Dice Bastion",
+  "description": "Gibraltar's official Riftbound Play Store. Play and buy Riftbound in Gibraltar.",
+  "url": "https://dicebastion.com/riftbound/",
+  "address": {
+    "@type": "PostalAddress",
+    "streetAddress": "Unit 23a Casemates Vaults, Casemates Square",
+    "addressLocality": "Gibraltar",
+    "postalCode": "GX11 1AA",
+    "addressCountry": "GI"
+  },
+  "openingHours": ["Th 18:00-23:59"],
+  "sameAs": ["https://www.facebook.com/profile.php?id=61582095542976", "https://www.instagram.com/dicebastion/"]
+}
+</script>
