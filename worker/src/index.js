@@ -9241,6 +9241,7 @@ function appendProductGtinSchema(schema, product) {
   if (gtinDigits.length === 13) schema.gtin13 = gtinDigits
   else if (gtinDigits.length === 12) schema.gtin12 = gtinDigits
   else if (gtinDigits.length === 8) schema.gtin8 = gtinDigits
+  else if (product?.slug) schema.mpn = product.slug
 }
 
 function renderProductPageGallery(images, escapedName) {
@@ -9311,6 +9312,7 @@ function generateProductSeoPage(product, allCategories) {
     'image': productImages.length ? (productImages.length === 1 ? productImages[0] : productImages) : img,
     'url': url,
     'sku': slug,
+    'itemCondition': 'https://schema.org/NewCondition',
     'category': primaryCategory,
     'brand': {
       '@type': 'Brand',
