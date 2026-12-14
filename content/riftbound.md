@@ -1,7 +1,7 @@
 ---
 title: "Riftbound Gibraltar"
 description: "Play and buy Riftbound in Gibraltar at Dice Bastion, the official Riftbound Play Store. Weekly Nexus Nights at Casemates Vaults, plus packs, decks and singles in our shop."
-summary: "Riftbound in Gibraltar: weekly play at Dice Bastion, plus Riftbound packs, decks and accessories in our Gibraltar shop."
+summary: "Play and buy Riftbound in Gibraltar at Dice Bastion, the official Riftbound Play Store. Weekly Nexus Nights at Casemates Vaults, plus packs, decks and singles in our shop."
 showHero: false
 showDate: false
 showReadingTime: false
