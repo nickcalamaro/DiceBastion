@@ -1,9 +1,9 @@
 ---
 title: Home
-description: Gibraltar's premier location for board games, wargames, card games and RPGs. Open every Friday and available to book for RPG campaigns, board game meetups, Magic the Gathering and more!
+description: Gibraltar's hub for board games, wargames, TCGs and RPGs. Buy MTG and Riftbound packs, decks and singles in our shop, or play with us every Friday at Casemates Vaults.
 ---
 
-<p class="homepage-tagline">Gibraltar's premier organiser for board games, wargames, card games and RPGs. Open every Friday and available to book for RPG campaigns, board game meetups, Magic the Gathering and more! <br><br>Dice Bastion is part of the <a href="/about/">The Gibraltar Warhammer Club</a>, who provide a space where we run the majority of our events.</p>
+<p class="homepage-tagline">Gibraltar's hub for board games, wargames, TCGs and RPGs. Buy MTG and Riftbound packs, decks and singles in our shop, or play with us every Friday at Casemates Vaults. <br><br>Dice Bastion is part of the <a href="/about/">The Gibraltar Warhammer Club</a>, who provide a space where we run the majority of our events.</p>
 
 <div class="not-prose" style="width: 100%; text-align: left;">
 
@@ -54,6 +54,14 @@ description: Gibraltar's premier location for board games, wargames, card games 
     </div>
   </a>
 
+</div>
+
+<!-- Shop categories — copy mirrors the admin category SEO text for MTG, Riftbound and Board Games -->
+<div class="homepage-section">
+  <h2 class="homepage-section-title">Buy TCGs and board games in Gibraltar</h2>
+  <p><strong>Riftbound:</strong> pick up Riftbound packs, decks and accessories right here in Gibraltar. Support our local TCG community and jump into weekly Riftbound events, league nights and casual play at Dice Bastion — <a href="https://shop.dicebastion.com/products/category/riftbound">buy Riftbound in Gibraltar</a>.</p>
+  <p><strong>Magic: The Gathering:</strong> pick up MTG packs, decks and accessories right here in Gibraltar and come join our events and weekly Friday Night Magic — <a href="https://shop.dicebastion.com/products/category/magic-the-gathering">buy MTG in Gibraltar</a>. You can also browse <a href="https://shop.dicebastion.com/cards/">MTG and Riftbound singles for sale</a>.</p>
+  <p><strong>Board games:</strong> browse board games in Gibraltar at Dice Bastion — <a href="https://shop.dicebastion.com/products/category/board-games">buy board games in Gibraltar</a> with local collection at Casemates Vaults.</p>
 </div>
 
 <!-- Opening Hours -->
