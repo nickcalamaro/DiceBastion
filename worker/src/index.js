@@ -6790,11 +6790,31 @@ app.get('/events/:slug', async c => {
       }
       return c.json({ error: 'not_found' }, 404)
     }
+    // Deindex ended/past events the same way as removed products: a 410 on the
+    // URL itself (a redirect would be a soft 404). HTML clients and bots get the
+    // real /410 page; API clients keep the JSON error.
     if (resolved.error === 'event_ended') {
+      if (wantsHtml || host.includes('dicebastion.com')) {
+        return new Response(await gonePageBody('main'), {
+          status: 410,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=86400' }
+        })
+      }
       return c.json({ error: 'event_ended' }, 404)
     }
 
     const publicEvent = resolved.event
+    const isPastOneOff = publicEvent && !Number(publicEvent.is_recurring) &&
+      publicEvent.event_datetime && new Date(publicEvent.event_datetime) < new Date()
+    if (isPastOneOff) {
+      if (wantsHtml || host.includes('dicebastion.com')) {
+        return new Response(await gonePageBody('main'), {
+          status: 410,
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=86400' }
+        })
+      }
+      return c.json({ error: 'event_ended' }, 404)
+    }
     if (wantsHtml || host.includes('dicebastion.com')) {
       const html = generateEventSeoPage(publicEvent)
       return new Response(html, {

@@ -44,6 +44,19 @@ export default defineWorkersConfig({
                 })
               }
 
+              // Payment status lookup used by fetchPayment() in confirm flows
+              if (path.includes('/internal/payment/')) {
+                return new Response(JSON.stringify({
+                  id: 'test-payment-id',
+                  status: 'PAID',
+                  amount: 10,
+                  currency: 'GBP',
+                  transactions: [{ status: 'PAID' }]
+                }), {
+                  headers: { 'Content-Type': 'application/json' }
+                })
+              }
+
               return new Response(JSON.stringify({ ok: true }), {
                 headers: { 'Content-Type': 'application/json' }
               })
