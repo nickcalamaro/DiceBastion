@@ -4027,17 +4027,23 @@ app.get('/account/info', async c => {
       LIMIT ? OFFSET ?
     `).bind(userId, TICKETS_PAGE_SIZE, (ticketsPage - 1) * TICKETS_PAGE_SIZE).all()
 
-    // Get shop orders (paginated, 10 per page) with their product lines
-    const ordersTotalRow = await c.env.DB.prepare(
-      'SELECT COUNT(*) AS n FROM orders WHERE user_id = ?'
-    ).bind(userId).first()
+    // Get shop orders (paginated, 10 per page) with their product lines.
+    // Guest checkouts store user_id NULL, so link via the users email join:
+    // an order belongs to this account when it carries the user_id directly
+    // or its email matches the account email while unlinked.
+    const ordersTotalRow = await c.env.DB.prepare(`
+      SELECT COUNT(*) AS n FROM orders o
+      JOIN users u ON LOWER(u.email) = LOWER(o.email)
+      WHERE u.user_id = ? AND (o.user_id = ? OR o.user_id IS NULL)
+    `).bind(userId, userId).first()
     const ordersTotal = Number(ordersTotalRow?.n) || 0
     const orders = await c.env.DB.prepare(`
-      SELECT * FROM orders
-      WHERE user_id = ?
-      ORDER BY created_at DESC
+      SELECT o.* FROM orders o
+      JOIN users u ON LOWER(u.email) = LOWER(o.email)
+      WHERE u.user_id = ? AND (o.user_id = ? OR o.user_id IS NULL)
+      ORDER BY o.created_at DESC
       LIMIT ? OFFSET ?
-    `).bind(userId, ORDERS_PAGE_SIZE, (ordersPage - 1) * ORDERS_PAGE_SIZE).all()
+    `).bind(userId, userId, ORDERS_PAGE_SIZE, (ordersPage - 1) * ORDERS_PAGE_SIZE).all()
     const orderRows = orders.results || []
     const itemsByOrder = new Map()
     if (orderRows.length) {

@@ -117,7 +117,14 @@ async function setupSchema() {
     amount TEXT, currency TEXT, consent_at TEXT, idempotency_key TEXT, payment_status TEXT, created_at TEXT
   )`).run()
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, created_at TEXT
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, email TEXT, created_at TEXT
+  )`).run()
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER, product_id INTEGER,
+    product_name TEXT, quantity INTEGER, unit_price INTEGER, subtotal INTEGER
+  )`).run()
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY, image_url TEXT, slug TEXT
   )`).run()
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS email_preferences (
     user_id INTEGER PRIMARY KEY, essential_emails INTEGER DEFAULT 1, marketing_emails INTEGER DEFAULT 0, consent_given INTEGER DEFAULT 0
@@ -201,6 +208,24 @@ describe('membership read flows', () => {
   test('GET /account/info rejects without a session token', async () => {
     const res = await authed('/account/info', '')
     expect(res.status).toBe(401)
+  })
+
+  test('GET /account/info links guest-checkout orders to the account via email', async () => {
+    const userId = await makeUser('guest-orders@example.com')
+    // Order placed without a session: user_id NULL, email matches the account
+    const order = await env.DB.prepare(`INSERT INTO orders (user_id, email, created_at) VALUES (NULL, 'guest-orders@example.com', datetime('now')) RETURNING id`).first()
+    await env.DB.prepare(`INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price, subtotal) VALUES (?, NULL, 'Test Product', 1, 1000, 1000)`).bind(order.id).run()
+    // Another customer's guest order must NOT appear
+    await env.DB.prepare(`INSERT INTO orders (user_id, email, created_at) VALUES (NULL, 'someone-else@example.com', datetime('now'))`).run()
+
+    const res = await authed('/account/info', 'token-guest-orders@example.com')
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.orders_total).toBe(1)
+    expect(data.orders).toHaveLength(1)
+    expect(data.orders[0].id).toBe(order.id)
+    expect(data.orders[0].items).toHaveLength(1)
+    expect(data.orders[0].items[0].product_name).toBe('Test Product')
   })
 })
 
