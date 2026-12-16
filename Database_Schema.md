@@ -242,6 +242,7 @@ CREATE TABLE stock_import_lines (
   , bundle_name TEXT
   , bundle_ean TEXT
   , bundle_quantity INTEGER
+  , opens_existing_stock INTEGER
 );
 -- entry_method: 'barcode' | 'manual'. lot_id is the stock batch created for the line.
 -- bundle_*: the invoice line this product was split from (name, EAN, bundles bought). NULL when not split.
@@ -596,7 +597,7 @@ CREATE TABLE buyback_case_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER NOT NULL,
   game_system TEXT NOT NULL CHECK(game_system IN ('mtg', 'riftbound')),
-  external_id TEXT,
+  external_id TEXT,                          -- Scryfall ID, links to card_listings.scryfall_id
   card_name TEXT NOT NULL,
   set_code TEXT,
   set_name TEXT,
@@ -605,9 +606,9 @@ CREATE TABLE buyback_case_items (
   condition TEXT NOT NULL DEFAULT 'EX',
   language TEXT NOT NULL DEFAULT 'EN',
   notes TEXT,
-  quantity INTEGER NOT NULL DEFAULT 1,
   line_quote_pence INTEGER,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  quantity INTEGER NOT NULL DEFAULT 1,       -- migration 0023
   FOREIGN KEY (case_id) REFERENCES buyback_cases(id)
 );
 ```
@@ -615,7 +616,8 @@ CREATE TABLE buyback_case_items (
 ### Cards for sale (admin CSV imports)
 
 Migrations: `worker/migrations/0027_card_listings.sql`,
-`worker/migrations/0030_cards_as_products.sql`.
+`worker/migrations/0030_cards_as_products.sql`,
+`worker/migrations/0032_card_listing_buyback_cost.sql`.
 
 Listings imported from ManaBox CSV exports via the admin dashboard Cards tab
 (drag-and-drop, `POST /api/admin/cards/import`). Each listing is synced into a
@@ -653,8 +655,16 @@ CREATE TABLE card_listings (
   source TEXT NOT NULL DEFAULT 'admin_import',
   import_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  buyback_case_item_id INTEGER,            -- migration 0032: set when the listing came from a buyback case item
+  cost_pence INTEGER                       -- migration 0032: per-unit GBP cost allocated from the case's store credit
 );
+CREATE INDEX IF NOT EXISTS idx_card_listings_buyback_item ON card_listings(buyback_case_item_id);
+-- cost_pence is set by POST /api/admin/cards/listings/allocate-buyback-cost: the case's
+-- buyback credit (store_credit_ledger 'buyback_credit' for the case) is split across its
+-- items in proportion to line_quote_pence (same allocation as invoice settlement lines),
+-- times the store_credit_cost_factor finance setting (default 1). The balance sheet values
+-- cards at MIN(cost, ask) per listing: lower of cost and net realizable value.
 
 CREATE TABLE card_listing_imports (      -- audit trail per admin CSV import
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -668,6 +678,8 @@ CREATE TABLE card_listing_imports (      -- audit trail per admin CSV import
   rows_skipped INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'ok',       -- 'ok' | 'partial' | 'error' | 'processing'
   errors TEXT,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  rows_added INTEGER NOT NULL DEFAULT 0,    -- guarded ALTER in card-listings.js
+  rows_updated INTEGER NOT NULL DEFAULT 0
 );
 ```

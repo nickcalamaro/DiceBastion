@@ -1,6 +1,6 @@
 {{ $cardImage := .Params.cardImage | default .Params.featureimage | default .Params.featuredImage }}
 {{ $summary := .Description | default .Summary }}
-{{ $authorsData := .Site.Data.authors }}
+{{ $authorsData := hugo.Data.authors }}
 <a href="{{ .RelPermalink }}" class="event-card-link">
   <div class="event-card">
     {{ if $cardImage }}

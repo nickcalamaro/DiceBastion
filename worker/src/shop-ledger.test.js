@@ -110,6 +110,30 @@ describe('allocateSettlementToLines', () => {
     expect(2 * result.unit_cost_pence[0] + 4 * result.unit_cost_pence[1]).toBe(1000)
     expect(result.remainder_pence).toBe(1)
   })
+
+  it('never assigns cost to a free-of-charge (zero foreign cost) line', () => {
+    const result = allocateSettlementToLines({
+      settlementGbpPence: 1001,
+      lines: [
+        { quantity: 2, foreignMinorPerUnit: 100 },
+        { quantity: 4, foreignMinorPerUnit: 100 },
+        { quantity: 1, foreignMinorPerUnit: 0 }
+      ]
+    })
+    expect(result.error).toBeUndefined()
+    expect(result.unit_cost_pence[2]).toBe(0)
+    const total = result.unit_cost_pence.reduce((s, u, i) => s + [2, 4, 1][i] * u, 0)
+    expect(total + result.remainder_pence).toBe(1001)
+  })
+
+  it('gives a zero-cost line 0 even when it is the last line absorbing the leftover', () => {
+    const result = allocateSettlementToLines({
+      settlementGbpPence: 100,
+      lines: [{ quantity: 1, foreignMinorPerUnit: 100 }, { quantity: 1, foreignMinorPerUnit: 0 }]
+    })
+    expect(result.error).toBeUndefined()
+    expect(result.unit_cost_pence).toEqual([100, 0])
+  })
 })
 
 describe('cleanReceiptKey', () => {

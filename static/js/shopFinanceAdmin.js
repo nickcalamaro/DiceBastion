@@ -154,14 +154,14 @@
 
   const NUM = 'text-align: right; white-space: nowrap;';
 
-  function table(head, rowsHtml, emptyText) {
+  function table(head, rowsHtml, emptyText, footHtml) {
     return '<div class="table-wrapper"><div style="overflow-x: auto;"><table><thead><tr>' +
       head.map(function (h) {
-        return '<th' + (h.num ? ' style="' + NUM + '"' : '') + '>' + esc(h.label) + '</th>';
+        return '<th' + (h.num ? ' style="' + NUM + '"' : '') + '>' + (h.raw ? h.label : esc(h.label)) + '</th>';
       }).join('') +
       '</tr></thead><tbody>' +
       (rowsHtml || '<tr><td colspan="' + head.length + '" class="admin-text-center admin-text-muted" style="padding: 1.5rem;">' + esc(emptyText || 'Nothing yet.') + '</td></tr>') +
-      '</tbody></table></div></div>';
+      '</tbody>' + (footHtml ? '<tfoot>' + footHtml + '</tfoot>' : '') + '</table></div></div>';
   }
 
   function statementRow(label, pence, opts2) {
@@ -682,11 +682,16 @@
       ? '<p class="admin-text-small admin-mb-1">Total owed to the owner: <strong>' + esc(gbp(d.total_pence)) + '</strong>' +
         ' <span class="admin-text-muted">(' + esc(gbp(d.invoice_pence)) + ' invoices, ' + esc(gbp(d.expense_pence)) + ' expenses)</span> &mdash; tick items and choose Mark as paid to repay them.</p>'
       : '';
-    const head = [{ label: '<input type="checkbox" id="finance-owed-check-all" class="checkbox-input" title="Select all">' }, { label: 'Date' }, { label: 'Kind' }, { label: 'Item' }, { label: 'Amount', num: true }, { label: 'Paid by' }];
+    const head = [{ label: '<input type="checkbox" id="finance-owed-check-all" class="checkbox-input" title="Select all">', raw: true }, { label: 'Date' }, { label: 'Kind' }, { label: 'Item' }, { label: 'Amount', num: true }, { label: 'Paid by' }];
+    const foot = (d.items && d.items.length)
+      ? '<tr><td></td><td colspan="3" style="font-weight: 600;">Total owed to the owner</td>' +
+        '<td style="' + NUM + '; font-weight: 600;">' + esc(gbp(d.total_pence)) + '</td><td></td></tr>'
+      : '';
     el('finance-owed-list').innerHTML = summary + table(
       head,
       rows,
-      "Nothing owed to the owner. Invoices and expenses marked as paid from the owner's bank appear here."
+      "Nothing owed to the owner. Invoices and expenses marked as paid from the owner's bank appear here.",
+      foot
     );
     updateOwedMarkPaidButton();
   }

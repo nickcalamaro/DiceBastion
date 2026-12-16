@@ -51,11 +51,12 @@ export function allocateSettlementToLines({ settlementGbpPence, lines }) {
   const sumForeign = normalized.reduce((s, l) => s + l.foreignExtended, 0)
   if (sumForeign <= 0) return { error: 'zero_foreign_total' }
 
-  const lineGbp = normalized.map((l, i) => {
-    if (i === normalized.length - 1) return 0
-    return Math.round((settlement * l.foreignExtended) / sumForeign)
-  })
-  lineGbp[lineGbp.length - 1] = settlement - lineGbp.slice(0, -1).reduce((a, b) => a + b, 0)
+  // Free-of-charge lines (zero foreign cost) get no share and never absorb rounding pence.
+  const lastCosted = normalized.reduce((last, l, i) => (l.foreignExtended > 0 ? i : last), -1)
+  const lineGbp = normalized.map((l) =>
+    l.foreignExtended === 0 ? 0 : Math.round((settlement * l.foreignExtended) / sumForeign)
+  )
+  lineGbp[lastCosted] += settlement - lineGbp.reduce((a, b) => a + b, 0)
 
   const unitCosts = lineGbp.map((gbp, i) => Math.max(0, Math.floor(gbp / normalized[i].quantity)))
 
@@ -68,7 +69,7 @@ export function allocateSettlementToLines({ settlementGbpPence, lines }) {
     let bestShort = -Infinity
     for (let i = 0; i < normalized.length; i++) {
       const q = normalized[i].quantity
-      if (q > remainder) continue
+      if (q > remainder || normalized[i].foreignExtended === 0) continue
       const short = lineGbp[i] - q * unitCosts[i]
       if (short > bestShort) {
         bestShort = short
@@ -1131,10 +1132,14 @@ export async function addImportLine(db, sessionId, input) {
       date: session.received_date
     })
     if (writeOff.error) return writeOff
-    await db.prepare(`
-      INSERT INTO business_expenses (expense_date, category, description, amount_pence, import_line_id)
-      VALUES (?, 'event_goods', ?, ?, ?)
-    `).bind(session.received_date, product.name, quantity * unitCost, line.id).run()
+    // A free-of-charge line has no cost to charge to events; skip the expense row entirely.
+    const eventGoodsPence = quantity * unitCost
+    if (eventGoodsPence > 0) {
+      await db.prepare(`
+        INSERT INTO business_expenses (expense_date, category, description, amount_pence, import_line_id)
+        VALUES (?, 'event_goods', ?, ?, ?)
+      `).bind(session.received_date, product.name, eventGoodsPence, line.id).run()
+    }
   }
 
   return {
@@ -1983,16 +1988,18 @@ export async function buildBalanceSheet(db, asOf) {
     creditRedeemed += t.credit_pence || 0
   }
 
-  // Owed to customers: credit issued less credit spent on the paid sales counted above.
-  // Spends on untracked items are left owed, matching how untracked sales are left out of cash.
+  // Owed to customers: the store credit ledger balance is the source of truth. Credit spent
+  // on any order reduces what we owe, even when the sale itself is left out of the accounts
+  // (e.g. an untracked item), so issued-minus-redeemed-on-counted-sales would overstate it.
   const issued = await collectCreditIssued(db, epoch, asOf)
-  const storeCreditOwedPence = issued.buyback_pence + issued.adjustment_pence - creditRedeemed
+  let storeCreditOwedPence = issued.buyback_pence + issued.adjustment_pence - creditRedeemed
   let storeCreditActualPence = null
   try {
     const row = await db.prepare(
       'SELECT COALESCE(SUM(delta_pence), 0) AS pence FROM store_credit_ledger WHERE substr(created_at, 1, 10) <= ?'
     ).bind(asOf).first()
     storeCreditActualPence = Number(row?.pence) || 0
+    storeCreditOwedPence = Math.max(0, storeCreditActualPence)
   } catch (_) {}
 
   const paidTotal = async (table, dateCol) => {
@@ -2020,18 +2027,47 @@ export async function buildBalanceSheet(db, asOf) {
   const stockPence = await stockAtCost(db, asOf)
   const bundled = await stockBundles(db, asOf)
 
+  // Cards held for resale, carried at the lower of cost and net realizable value (IAS 2 / FRS 102):
+  // per listing, the lower of the import price (converted to GBP at the effective rate actually
+  // paid on foreign supplier settlements) and the ask price. So selling at ask never shows a loss.
+  let cardsAtCostOrNrvPence = 0
+  try {
+    const rateRow = await db.prepare(`
+      SELECT
+        (SELECT COALESCE(SUM(settlement_amount_pence), 0) FROM supplier_bills
+          WHERE UPPER(COALESCE(invoice_currency, 'GBP')) <> 'GBP' AND settlement_amount_pence IS NOT NULL) AS gbp_pence,
+        (SELECT COALESCE(SUM(l.quantity_received * l.unit_foreign_minor), 0) FROM stock_lots l
+          JOIN supplier_bills b ON b.id = l.supplier_bill_id
+          WHERE UPPER(COALESCE(b.invoice_currency, 'GBP')) <> 'GBP' AND l.unit_foreign_minor IS NOT NULL) AS fx_minor
+    `).first()
+    const fxRate = Number(rateRow?.fx_minor) > 0 ? Number(rateRow.gbp_pence) / Number(rateRow.fx_minor) : 1
+    const cardsRow = await db.prepare(`
+      SELECT COALESCE(SUM(quantity * MIN(
+        COALESCE(cost_pence, ROUND(purchase_price_major * 100 * CASE WHEN UPPER(COALESCE(purchase_currency, 'GBP')) = 'GBP' THEN 1 ELSE ? END)),
+        ask_price_pence
+      )), 0) AS pence
+      FROM card_listings
+      WHERE is_active = 1 AND ask_price_pence IS NOT NULL
+        AND (cost_pence IS NOT NULL OR purchase_price_major IS NOT NULL)
+    `).bind(fxRate).first()
+    cardsAtCostOrNrvPence = Number(cardsRow?.pence) || 0
+  } catch (_) {}
+
   const billsUnpaid = await unpaid('supplier_bills', 'bill_date')
   const expensesUnpaid = await unpaid('business_expenses', 'expense_date')
 
-  const assetsPence = stockPence + moneyGenerated
+  const assetsPence = stockPence + cardsAtCostOrNrvPence + moneyGenerated
   const liabilitiesPence = billsUnpaid + expensesUnpaid + storeCreditOwedPence
 
   return {
     as_of: asOf,
     books_start_date: booksStart,
+    money_in_pence: moneyIn,
+    money_out_pence: moneyOut,
     assets: {
       stock_at_cost_pence: stockPence,
       stock_from_bundles_pence: bundled.on_hand_pence,
+      cards_at_cost_or_nrv_pence: cardsAtCostOrNrvPence,
       money_generated_pence: moneyGenerated,
       total_pence: assetsPence
     },

@@ -30,6 +30,7 @@ import {
 } from './buyback-admin.js'
 import { BUYBACK_CONDITIONS } from './buyback-cards.js'
 import { scryfallImageUrlAtSize } from './mtgjson-import.js'
+import { allocateSettlementToLines } from './shop-ledger.js'
 
 export const LISTINGS_MAX_ROWS = 400
 export const LISTINGS_MAX_CHARS = 1_000_000
@@ -477,6 +478,84 @@ export async function upsertListings(env, lines, { source = 'admin_import', impo
   return { upserted, skipped, added, updated, errors }
 }
 
+/** Guarded ALTERs for the buyback-cost columns (production D1 included). */
+async function ensureBuybackCostColumns(db) {
+  for (const sql of [
+    'ALTER TABLE card_listings ADD COLUMN buyback_case_item_id INTEGER',
+    'ALTER TABLE card_listings ADD COLUMN cost_pence INTEGER'
+  ]) {
+    try {
+      await db.prepare(sql).run()
+    } catch (_) { /* column already exists */ }
+  }
+}
+
+/**
+ * Links a buyback case's items to their card listings and splits the store credit
+ * issued for the case across the listings in proportion to their quoted value —
+ * the same allocation used to split a foreign-currency invoice settlement across
+ * its lines. factor values the credit below 1:1 (e.g. 0.9 if 10% is expected to
+ * expire); it defaults to the store_credit_cost_factor finance setting, else 1.
+ * Sets card_listings.cost_pence (per unit) so no per-card price has to be entered.
+ */
+export async function allocateBuybackCaseCost(db, caseId, factor = null) {
+  await ensureBuybackCostColumns(db)
+  const id = parseInt(caseId, 10)
+  if (!id) return { error: 'bad_case_id' }
+  if (factor == null) {
+    try {
+      const row = await db.prepare(
+        "SELECT value FROM finance_settings WHERE key = 'store_credit_cost_factor'"
+      ).first()
+      factor = Number(row?.value)
+    } catch (_) { /* no settings table yet */ }
+  }
+  if (!Number.isFinite(factor) || factor <= 0 || factor > 1) factor = 1
+
+  const { results: items } = await db.prepare(
+    `SELECT id, line_quote_pence, quantity, external_id, set_code, collector_number, card_name
+     FROM buyback_case_items WHERE case_id = ? ORDER BY id`
+  ).bind(id).all()
+  if (!items || !items.length) return { error: 'no_items' }
+
+  const creditRow = await db.prepare(
+    `SELECT COALESCE(SUM(delta_pence), 0) AS pence FROM store_credit_ledger
+     WHERE entry_type = 'buyback_credit' AND reference_type = 'buyback_case' AND reference_id = ?`
+  ).bind(String(id)).first()
+  const creditPence = Number(creditRow?.pence) || 0
+  const totalCostPence = Math.round(creditPence * factor)
+  if (totalCostPence <= 0) return { error: 'no_credit_issued' }
+
+  const alloc = allocateSettlementToLines({
+    settlementGbpPence: totalCostPence,
+    lines: items.map((i) => ({ quantity: Number(i.quantity) || 1, foreignMinorPerUnit: Number(i.line_quote_pence) || 0 }))
+  })
+  if (alloc.error) return { error: alloc.error }
+
+  const matched = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const unitCost = alloc.unit_cost_pence[i]
+    const res = await db.prepare(`
+      UPDATE card_listings SET buyback_case_item_id = ?, cost_pence = ?
+      WHERE is_active = 1
+        AND (buyback_case_item_id IS NULL OR buyback_case_item_id = ?)
+        AND scryfall_id IS NOT NULL AND scryfall_id = ?
+        AND COALESCE(set_code, '') = COALESCE(?, '')
+        AND COALESCE(collector_number, '') = COALESCE(?, '')
+    `).bind(item.id, unitCost, item.id, String(item.external_id || ''), item.set_code || null, item.collector_number || null).run()
+    matched.push({ item_id: item.id, card_name: item.card_name, unit_cost_pence: unitCost, listings_updated: Number(res.meta?.changes) || 0 })
+  }
+  return {
+    case_id: id,
+    credit_pence: creditPence,
+    factor,
+    total_cost_pence: totalCostPence,
+    remainder_pence: alloc.remainder_pence || 0,
+    items: matched
+  }
+}
+
 /** card_listing_imports with the added/updated breakdown (guarded ALTERs so
  *  this also works on the production D1, where migrations cannot be re-run). */
 async function ensureImportColumns(db) {
@@ -753,6 +832,21 @@ export function registerCardListingRoutes(app, { requireAdmin }) {
       return c.json({ ok: true, gbp_per_eur: res.gbp_per_eur })
     } catch (e) {
       console.error('[admin/cards/settings PUT]', e)
+      return c.json({ error: 'internal_error' }, 500)
+    }
+  })
+
+  // Split a buyback case's store credit across its card listings by quoted value
+  // and store the per-unit cost on each listing (no per-card pricing needed).
+  app.post('/admin/cards/listings/allocate-buyback-cost', requireAdmin, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}))
+      const factor = body.factor != null ? Number(body.factor) : null
+      const result = await allocateBuybackCaseCost(c.env.DB, body.case_id, factor)
+      if (result.error) return c.json(result, 400)
+      return c.json({ success: true, ...result })
+    } catch (e) {
+      console.error('[admin/cards/allocate-buyback-cost]', e)
       return c.json({ error: 'internal_error' }, 500)
     }
   })

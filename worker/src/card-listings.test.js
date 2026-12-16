@@ -6,7 +6,8 @@ import {
   recordImport,
   updateImport,
   defaultAskPricePence,
-  LISTINGS_MAX_ROWS
+  LISTINGS_MAX_ROWS,
+  allocateBuybackCaseCost
 } from './card-listings.js'
 
 const SAMPLE_CSV = [
@@ -340,5 +341,92 @@ describe('card settings (EUR->GBP rate) and import counts', () => {
     expect(second.rows_added).toBe(0)
     expect(second.rows_updated).toBe(1)
     expect(second.rows_upserted).toBe(1)
+  })
+})
+
+describe('allocateBuybackCaseCost', () => {
+  beforeAll(async () => {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS buyback_case_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        case_id INTEGER NOT NULL,
+        game_system TEXT NOT NULL,
+        card_name TEXT NOT NULL,
+        set_code TEXT,
+        set_name TEXT,
+        collector_number TEXT,
+        external_id TEXT,
+        condition TEXT,
+        language TEXT,
+        notes TEXT,
+        line_quote_pence INTEGER NOT NULL DEFAULT 0,
+        quantity INTEGER NOT NULL DEFAULT 1
+      )
+    `).run()
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS store_credit_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        delta_pence INTEGER NOT NULL,
+        balance_after_pence INTEGER NOT NULL,
+        entry_type TEXT NOT NULL,
+        reference_type TEXT,
+        reference_id TEXT,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        note TEXT,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      )
+    `).run()
+  })
+
+  async function makeCaseWithItems(caseId, creditPence) {
+    await env.DB.prepare(`INSERT INTO buyback_case_items (case_id, game_system, card_name, set_code, collector_number, external_id, line_quote_pence, quantity) VALUES
+      (?, 'mtg', 'Waste Not', 'WOT', '38', 'aaa-scryfall', 418, 1),
+      (?, 'mtg', 'Cloud, Midgar Mercenary', 'FIN', '10', 'bbb-scryfall', 1877, 1),
+      (?, 'mtg', 'Freebie', 'HOB', '1', 'ccc-scryfall', 0, 1)`).bind(caseId, caseId, caseId).run()
+    await env.DB.prepare(`INSERT INTO store_credit_ledger (user_id, delta_pence, balance_after_pence, entry_type, reference_type, reference_id, idempotency_key)
+      VALUES (1, ?, ?, 'buyback_credit', 'buyback_case', ?, ?)`).bind(creditPence, creditPence, String(caseId), 'alloc-' + caseId).run()
+  }
+
+  async function makeListings() {
+    for (const [dedupe, scryfall, name, set, cn] of [
+      ['k1', 'aaa-scryfall', 'Waste Not', 'WOT', '38'],
+      ['k2', 'bbb-scryfall', 'Cloud, Midgar Mercenary', 'FIN', '10'],
+      ['k3', 'ccc-scryfall', 'Freebie', 'HOB', '1']
+    ]) {
+      await env.DB.prepare(`INSERT INTO card_listings (dedupe_key, scryfall_id, name, set_code, collector_number, ask_price_pence, is_active, source)
+        VALUES (?, ?, ?, ?, ?, 5000, 1, 'admin_import')`).bind(dedupe, scryfall, name, set, cn).run()
+    }
+  }
+
+  test('splits the case credit across listings by quoted value, like invoice lines', async () => {
+    await makeCaseWithItems(900, 14000)
+    await makeListings()
+    const result = await allocateBuybackCaseCost(env.DB, 900, 1)
+    expect(result.error).toBeUndefined()
+    expect(result.total_cost_pence).toBe(14000)
+    const costs = await env.DB.prepare(
+      'SELECT scryfall_id, buyback_case_item_id, cost_pence FROM card_listings WHERE dedupe_key IN (\'k1\',\'k2\',\'k3\') ORDER BY scryfall_id'
+    ).all()
+    const byId = Object.fromEntries(costs.results.map(r => [r.scryfall_id, r]))
+    // costs sum exactly to the credit, stay proportional to the quotes, and a
+    // zero-quote line gets no cost
+    expect(costs.results.reduce((s, r) => s + r.cost_pence, 0)).toBe(14000)
+    expect(byId['bbb-scryfall'].cost_pence).toBeGreaterThan(byId['aaa-scryfall'].cost_pence)
+    expect(byId['aaa-scryfall'].cost_pence).toBeGreaterThan(0)
+    expect(byId['ccc-scryfall'].cost_pence).toBe(0)
+    expect(byId['aaa-scryfall'].buyback_case_item_id).toBeTruthy()
+  })
+
+  test('applies a credit factor below 1:1', async () => {
+    await makeCaseWithItems(901, 14000)
+    await makeListings()
+    const result = await allocateBuybackCaseCost(env.DB, 901, 0.5)
+    expect(result.total_cost_pence).toBe(7000)
+    const costs = await env.DB.prepare(
+      'SELECT cost_pence FROM card_listings WHERE dedupe_key IN (\'k1\',\'k2\',\'k3\')'
+    ).all()
+    expect(costs.results.reduce((s, r) => s + r.cost_pence, 0)).toBe(7000)
   })
 })
