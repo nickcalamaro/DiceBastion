@@ -262,12 +262,14 @@ Store credit can be used for shop purchases and event tickets. It cannot be used
 <div class="card">
 <h2 class="card-header">My Event Tickets</h2>
 <div id="tickets-list"></div>
+<div id="tickets-pagination" style="display: flex; justify-content: center; align-items: center; gap: 0.75rem; margin-top: 0.75rem;"></div>
 </div>
 
 <!-- Shop Orders -->
 <div class="card">
 <h2 class="card-header">Shop Orders</h2>
 <div id="orders-list"></div>
+<div id="orders-pagination" style="display: flex; justify-content: center; align-items: center; gap: 0.75rem; margin-top: 0.75rem;"></div>
 </div>
 
 </div>
@@ -314,7 +316,7 @@ return;
 }
 try {
 console.log('Fetching account info...');
-const response = await fetch(`${API_BASE}/account/info`, {
+const response = await fetch(`${API_BASE}/account/info?tickets_page=${ticketsPage}&orders_page=${ordersPage}`, {
 headers: {
     'X-Session-Token': sessionToken
 }
@@ -563,13 +565,15 @@ setupRenewalFailureListeners();
 setupReactivationListeners();
 
 // Tickets
-renderTickets(data.tickets);
+renderTickets(data.tickets, data.tickets_page, data.tickets_total, data.tickets_page_size);
+bindPager('tickets-pagination', () => ticketsPage, (p) => { ticketsPage = p; });
 
 // Store credit
 renderStoreCredit(data.store_credit_pence, data.store_credit_ledger);
 
 // Orders
-renderOrders(data.orders);
+renderOrders(data.orders, data.orders_page, data.orders_total, data.orders_page_size);
+bindPager('orders-pagination', () => ordersPage, (p) => { ordersPage = p; });
 }
 function formatPence(pence) {
 const n = Number(pence) || 0;
@@ -608,8 +612,38 @@ return `<li style="padding:0.65rem 0; border-bottom:1px solid rgb(var(--color-ne
 }).join('')}
 </ul>`;
 }
-function renderTickets(tickets) {
+// Pagination state for tickets and orders (page sizes come from the API: 5 tickets, 10 orders)
+let ticketsPage = 1;
+let ordersPage = 1;
+
+function pagerHtml(page, total, pageSize) {
+const size = pageSize || 10;
+const totalPages = Math.max(1, Math.ceil(total / size));
+if (total <= size) return '';
+const prevDisabled = page <= 1 ? ' disabled' : '';
+const nextDisabled = page >= totalPages ? ' disabled' : '';
+return '<button type="button" class="btn btn-secondary btn-sm" data-page="prev"' + prevDisabled + '>Previous</button>' +
+'<span style="font-size: 0.875rem; color: rgb(var(--color-neutral-500));">Page ' + page + ' of ' + totalPages + '</span>' +
+'<button type="button" class="btn btn-secondary btn-sm" data-page="next"' + nextDisabled + '>Next</button>';
+}
+
+function bindPager(elId, getPage, setPage) {
+const el = document.getElementById(elId);
+if (!el || el.getAttribute('data-bound') === '1') return;
+el.setAttribute('data-bound', '1');
+el.addEventListener('click', function (e) {
+    const btn = e.target.closest('[data-page]');
+    if (!btn || btn.disabled) return;
+    const p = getPage();
+    if (btn.getAttribute('data-page') === 'prev') setPage(Math.max(1, p - 1));
+    if (btn.getAttribute('data-page') === 'next') setPage(p + 1);
+    loadAccountData();
+});
+}
+
+function renderTickets(tickets, page, total, pageSize) {
 const ticketsList = document.getElementById('tickets-list');
+const pager = document.getElementById('tickets-pagination');
 
 if (!ticketsList) {
 console.error('tickets-list element not found');
@@ -622,25 +656,27 @@ ticketsList.innerHTML = `
     No event tickets yet. <a href="/events" style="color: rgb(var(--color-primary-600)); font-weight: 600;">Browse upcoming events</a>
 </p>
 `;
+if (pager) pager.innerHTML = '';
 return;
 }
 
 ticketsList.innerHTML = tickets.map(ticket => {
 const eventDate = new Date(ticket.event_datetime);
 const isPast = eventDate < new Date();
+const when = eventDate.toLocaleDateString('en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }) +
+    ' at ' + eventDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const safeSlug = String(ticket.slug || '').replace(/'/g, "\\'");
+const safeDate = String(ticket.event_datetime || '').replace(/'/g, "\\'");
 
 return `
 <div class="card-list-item">
     <div style="display: flex; justify-content: space-between; align-items: start; gap: 1rem; flex-wrap: wrap;">
     <div style="flex: 1; min-width: 200px;">
         <h3 style="margin: 0 0 0.5rem 0; font-size: 1.125rem;">
-        <a href="#" onclick="openAccountEventModal('${ticket.slug}'); return false;" style="color: rgb(var(--color-primary-600)); text-decoration: none; cursor: pointer;">${ticket.event_name}</a>
+        <a href="#" onclick="openAccountEventModal('${safeSlug}', '${safeDate}'); return false;" style="color: rgb(var(--color-primary-600)); text-decoration: none; cursor: pointer;">${ticket.event_name}</a>
         </h3>
-        <div class="card-label" style="margin-bottom: 0.5rem;">
-        📅 ${eventDate.toLocaleDateString('en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })} 
-        at ${eventDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
-        </div>
-        ${ticket.location ? `<div class="card-label">📍 ${ticket.location}</div>` : ''}
+        <div class="card-label" style="margin-bottom: 0.5rem;">${when}</div>
+        ${ticket.location ? `<div class="card-label">${ticket.location}</div>` : ''}
     </div>
     <div style="text-align: right;">
         <span class="${isPast ? 'card-badge card-badge-neutral' : 'card-badge card-badge-primary'}">
@@ -652,9 +688,11 @@ return `
 </div>
 `;
 }).join('');
+if (pager) pager.innerHTML = pagerHtml(page || 1, total || 0, pageSize);
 }
-function renderOrders(orders) {
+function renderOrders(orders, page, total, pageSize) {
 const ordersList = document.getElementById('orders-list');
+const pager = document.getElementById('orders-pagination');
 
 if (!ordersList) {
 console.error('orders-list element not found');
@@ -667,6 +705,7 @@ ordersList.innerHTML = `
     No shop orders yet. <a href="/shop" style="color: rgb(var(--color-primary-600)); font-weight: 600;">Visit the shop</a>
 </p>
 `;
+if (pager) pager.innerHTML = '';
 return;
 }
 
@@ -687,6 +726,21 @@ processing: 'background: #fef3c7; color: #92400e;',
 cancelled: 'background: #fee2e2; color: #991b1b;'
 };
 
+const items = Array.isArray(order.items) ? order.items : [];
+const itemsHtml = items.length ? `
+    <ul style="list-style: none; padding: 0; margin: 0.5rem 0 0;">
+    ${items.map(item => {
+        const name = String(item.product_name || 'Item').replace(/</g, '&lt;');
+        const lineTotal = ((Number(item.subtotal) || 0) / 100).toFixed(2);
+        const link = item.product_slug ? `<a href="/products/${encodeURIComponent(item.product_slug)}/" style="color: rgb(var(--color-primary-600)); text-decoration: none;">${name}</a>` : name;
+        return `<li style="font-size: 0.875rem; color: rgb(var(--color-neutral-600)); padding: 0.15rem 0;">${link} &times; ${Number(item.quantity) || 1} — £${lineTotal}</li>`;
+    }).join('')}
+    </ul>` : '';
+
+const deliveryLabel = order.delivery_status && order.delivery_status !== order.status
+    ? `<div style="font-size: 0.75rem; color: rgb(var(--color-neutral-500)); margin-top: 0.25rem;">Delivery: ${String(order.delivery_status).replace(/</g, '&lt;')}</div>`
+    : '';
+
 return `
 <div class="card-list-item">
     <div style="display: flex; justify-content: space-between; align-items: start; gap: 1rem; flex-wrap: wrap;">
@@ -695,17 +749,20 @@ return `
         <div class="card-label">
         ${orderDate.toLocaleDateString('en-GB', { year: 'numeric', month: 'short', day: 'numeric' })}
         </div>
+        ${itemsHtml}
     </div>
     <div style="text-align: right;">
         <div class="card-value" style="margin-bottom: 0.25rem;">£${total}</div>
         <span class="${statusBadges[order.status] || statusBadges.pending}" ${statusInlineStyles[order.status] ? `style="${statusInlineStyles[order.status]}"` : ''}>
         ${order.status || 'Pending'}
         </span>
+        ${deliveryLabel}
     </div>
     </div>
 </div>
 `;
 }).join('');
+if (pager) pager.innerHTML = pagerHtml(page || 1, total || 0, pageSize);
 }
 // Load account data on page load
 loadAccountData();
@@ -1431,7 +1488,7 @@ try {
 setupPasswordChangeListener();
 
 // Event modal functions - reuse existing modal with modifications
-window.openAccountEventModal = async function(eventSlug) {
+window.openAccountEventModal = async function(eventSlug, eventDatetime) {
   try {
     // Fetch event details from API using slug
     const response = await fetch(`${API_BASE}/events/${eventSlug}`);
@@ -1459,7 +1516,13 @@ window.openAccountEventModal = async function(eventSlug) {
     }
   } catch (error) {
     console.error('Error loading event:', error);
-    Modal.alert({ title: 'Error', message: 'Failed to load event details. Please try again.' });
+    // Events that have already taken place are no longer listed; say so instead of a generic error
+    const isPast = eventDatetime ? new Date(eventDatetime) < new Date() : false;
+    if (isPast) {
+      Modal.alert({ title: 'Event unavailable', message: 'This event is no longer available.' });
+    } else {
+      Modal.alert({ title: 'Error', message: 'Failed to load event details. Please try again.' });
+    }
   }
 };
 

@@ -4009,23 +4009,51 @@ app.get('/account/info', async c => {
       LIMIT 10
     `).bind(userId).all()
     
-    // Get event tickets
+    // Get event tickets (paginated) — page sizes are server-side caps
+    const TICKETS_PAGE_SIZE = 5
+    const ORDERS_PAGE_SIZE = 10
+    const ticketsPage = Math.max(1, parseInt(c.req.query('tickets_page'), 10) || 1)
+    const ordersPage = Math.max(1, parseInt(c.req.query('orders_page'), 10) || 1)
+    const ticketsTotalRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM tickets WHERE user_id = ?'
+    ).bind(userId).first()
+    const ticketsTotal = Number(ticketsTotalRow?.n) || 0
     const tickets = await c.env.DB.prepare(`
       SELECT t.*, e.event_name, e.event_datetime, e.location, e.slug
       FROM tickets t
       JOIN events e ON t.event_id = e.event_id
       WHERE t.user_id = ?
       ORDER BY e.event_datetime DESC
-      LIMIT 20
-    `).bind(userId).all()
-    
-    // Get shop orders
+      LIMIT ? OFFSET ?
+    `).bind(userId, TICKETS_PAGE_SIZE, (ticketsPage - 1) * TICKETS_PAGE_SIZE).all()
+
+    // Get shop orders (paginated, 10 per page) with their product lines
+    const ordersTotalRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM orders WHERE user_id = ?'
+    ).bind(userId).first()
+    const ordersTotal = Number(ordersTotalRow?.n) || 0
     const orders = await c.env.DB.prepare(`
-      SELECT * FROM orders 
-      WHERE user_id = ? 
+      SELECT * FROM orders
+      WHERE user_id = ?
       ORDER BY created_at DESC
-      LIMIT 10
-    `).bind(userId).all()
+      LIMIT ? OFFSET ?
+    `).bind(userId, ORDERS_PAGE_SIZE, (ordersPage - 1) * ORDERS_PAGE_SIZE).all()
+    const orderRows = orders.results || []
+    const itemsByOrder = new Map()
+    if (orderRows.length) {
+      const orderItemRows = await c.env.DB.prepare(`
+        SELECT oi.order_id, oi.product_name, oi.quantity, oi.subtotal, p.image_url, p.slug AS product_slug
+        FROM order_items oi
+        LEFT JOIN products p ON p.id = oi.product_id
+        WHERE oi.order_id IN (${orderRows.map(() => '?').join(',')})
+        ORDER BY oi.id ASC
+      `).bind(...orderRows.map(o => o.id)).all()
+      for (const item of orderItemRows.results || []) {
+        if (!itemsByOrder.has(item.order_id)) itemsByOrder.set(item.order_id, [])
+        itemsByOrder.get(item.order_id).push(item)
+      }
+    }
+    const ordersWithItems = orderRows.map(o => ({ ...o, items: itemsByOrder.get(o.id) || [] }))
 
     const storeCreditPence = Math.max(0, Number(session.store_credit_pence) || 0)
     const creditLedger = await listStoreCreditLedger(c.env.DB, userId, 20)
@@ -4063,7 +4091,13 @@ app.get('/account/info', async c => {
       payment_instrument: paymentInstrument || null,
       memberships_history: membershipsHistory.results || [],
       tickets: tickets.results || [],
-      orders: orders.results || [],
+      tickets_page: ticketsPage,
+      tickets_total: ticketsTotal,
+      tickets_page_size: TICKETS_PAGE_SIZE,
+      orders: ordersWithItems,
+      orders_page: ordersPage,
+      orders_total: ordersTotal,
+      orders_page_size: ORDERS_PAGE_SIZE,
       store_credit_pence: storeCreditPence,
       store_credit_ledger: creditLedger,
       email_preferences: emailPrefs
