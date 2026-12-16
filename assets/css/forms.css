@@ -1029,8 +1029,11 @@
   color: rgb(var(--color-neutral-100));
 }
 
-/* Status badges within cards */
+/* Status badges within cards (inline, not the absolute corner badge above) */
 .card-badge {
+  position: static;
+  top: auto;
+  right: auto;
   display: inline-block;
   padding: 0.25rem 0.75rem;
   border-radius: 6px;

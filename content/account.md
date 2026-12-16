@@ -679,9 +679,7 @@ return `
         ${ticket.location ? `<div class="card-label">${ticket.location}</div>` : ''}
     </div>
     <div style="text-align: right;">
-        <span class="${isPast ? 'card-badge card-badge-neutral' : 'card-badge card-badge-primary'}">
-        ${isPast ? 'Past Event' : 'Upcoming'}
-        </span>
+        <div class="card-label" style="${isPast ? 'color: rgb(var(--color-neutral-500));' : 'color: rgb(var(--color-primary-600));'}">${isPast ? 'Past Event' : 'Upcoming'}</div>
         ${ticket.payment_status ? `<div style="font-size: 0.75rem; color: rgb(var(--color-neutral-500)); margin-top: 0.25rem;">${ticket.payment_status}</div>` : ''}
     </div>
     </div>
@@ -713,17 +711,12 @@ ordersList.innerHTML = orders.map(order => {
 const orderDate = new Date(order.created_at);
 const total = (order.total / 100).toFixed(2);
 
-const statusBadges = {
-pending: 'card-badge card-badge-neutral',
-processing: 'card-badge',
-shipped: 'card-badge card-badge-primary',
-delivered: 'card-badge card-badge-success',
-cancelled: 'card-badge'
-};
-
-const statusInlineStyles = {
-processing: 'background: #fef3c7; color: #92400e;',
-cancelled: 'background: #fee2e2; color: #991b1b;'
+const statusColours = {
+pending: 'rgb(var(--color-neutral-500))',
+processing: 'rgb(var(--color-neutral-600))',
+shipped: 'rgb(var(--color-primary-600))',
+delivered: 'rgb(var(--color-success-700))',
+cancelled: 'rgb(var(--color-neutral-500))'
 };
 
 const items = Array.isArray(order.items) ? order.items : [];
@@ -753,9 +746,7 @@ return `
     </div>
     <div style="text-align: right;">
         <div class="card-value" style="margin-bottom: 0.25rem;">£${total}</div>
-        <span class="${statusBadges[order.status] || statusBadges.pending}" ${statusInlineStyles[order.status] ? `style="${statusInlineStyles[order.status]}"` : ''}>
-        ${order.status || 'Pending'}
-        </span>
+        <div class="card-label" style="color: ${statusColours[order.status] || statusColours.pending};">${order.status || 'Pending'}</div>
         ${deliveryLabel}
     </div>
     </div>
