@@ -108,7 +108,7 @@ Go to Login
 <div id="change-plan-section" style="display: none; margin-top: 1.5rem; padding: 1rem; border-radius: 8px; border: 1px solid rgb(var(--color-neutral-200));">
 <h3 style="margin: 0 0 0.5rem 0; font-size: 1rem; font-weight: 600;">Change Membership Plan</h3>
 <p class="text-muted" style="margin: 0 0 0.25rem 0; font-size: 0.875rem;">
-    Switch to a different plan. You will be charged the new plan price today and your new plan starts when your current membership ends on <strong id="change-plan-expiry-date"></strong>.
+    Switch to a different plan. Your plan changes on <strong id="change-plan-expiry-date"></strong>, when your current membership ends, and your card will be charged the new plan price on that date.
 </p>
 <p style="margin: 0 0 1rem 0; font-size: 0.875rem; color: rgb(var(--color-primary-700));">
     <strong>Changing your membership tier will set your account to auto-renew. This can be configured in your account settings.</strong>
@@ -537,6 +537,18 @@ if (isFreeTrial) {
     });
     }
     populateChangePlanOptions(data.membership.plan);
+
+    // Reset any in-flight UI from a previous change attempt
+    const changePlanBtn = document.getElementById('change-plan-btn');
+    if (changePlanBtn) {
+    changePlanBtn.disabled = false;
+    changePlanBtn.textContent = 'Change Plan';
+    changePlanBtn.style.display = 'inline-block';
+    }
+    const changePlanSumup = document.getElementById('sumup-change-plan-container');
+    if (changePlanSumup) {
+    changePlanSumup.style.display = 'none';
+    }
 }
 }
 } else if (membershipActiveEl && membershipInactiveEl) {
@@ -1201,7 +1213,7 @@ changeBtn.addEventListener('click', async () => {
     const userConfirmed = await new Promise(resolve => {
     Modal.confirm({
         title: 'Change Membership Plan',
-        message: `Change your membership to ${planLabel}? You will be charged the new plan price today and your new plan starts when your current membership ends. Changing your membership tier will set your account to auto-renew. This can be configured in your account settings.`,
+        message: `Change your membership to ${planLabel}? Your plan changes when your current membership ends and your card will be charged the new plan price on that date. You will not be charged today. Changing your membership tier will set your account to auto-renew. This can be configured in your account settings.`,
         confirmText: 'Change Plan',
         cancelText: 'Keep Current Plan',
         onConfirm: () => resolve(true),
@@ -1227,7 +1239,8 @@ changeBtn.addEventListener('click', async () => {
     const data = await response.json();
 
     if (response.ok && data.success) {
-        // Saved card on file: charged immediately
+        // Saved card on file: plan switched, charged at expiry
+        resetChangePlanButton();
         showChangePlanMessage(data.message || 'Your plan has been changed.', 'ok');
         setTimeout(() => {
         loadAccountData();
@@ -1237,7 +1250,7 @@ changeBtn.addEventListener('click', async () => {
 
     if (data.requires_payment_setup) {
         // No saved card: collect one via the SumUp widget, then confirm
-        showChangePlanMessage('Please add your payment method below to complete the plan change.', 'info');
+        showChangePlanMessage(data.message || 'Please add your payment method below to complete the plan change.', 'info');
         if (sumupContainer) {
         sumupContainer.style.display = 'block';
         }
@@ -1262,14 +1275,14 @@ changeBtn.addEventListener('click', async () => {
                 attempts++;
                 try {
                     const confirmResponse = await fetch(
-                    `${API_BASE}/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`,
+                    `${API_BASE}/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}&plan=${encodeURIComponent(plan)}`,
                     { headers: { 'X-Session-Token': sessionToken } }
                     );
                     const confirmData = await confirmResponse.json();
 
                     if (confirmData.success && confirmData.status === 'completed') {
                     clearInterval(pollInterval);
-                    showChangePlanMessage('Your plan has been changed. Your new plan starts when your current membership ends and auto-renewal is enabled.', 'ok');
+                    showChangePlanMessage(confirmData.message || 'Your plan has been changed. Your card will be charged the new plan price when your current membership ends.', 'ok');
                     setTimeout(() => {
                         loadAccountData();
                     }, 1500);

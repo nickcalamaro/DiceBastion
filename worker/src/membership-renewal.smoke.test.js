@@ -342,42 +342,39 @@ describe('plan change flows', () => {
       .bind(code, code, amount, months).run()
   }
 
-  test('POST /account/change-plan with a saved card charges it and supersedes the old plan', async () => {
+  test('POST /account/change-plan with a saved card switches the plan and charges at expiry', async () => {
     await addService('quarterly', '25.00', 3)
     const userId = await makeUser('changeplan-card@example.com')
-    const oldId = await makeActiveMembership(userId, 0)
+    const membershipId = await makeActiveMembership(userId, 0)
+    const before = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(membershipId).first()
     await addInstrument(userId)
+
+    const txCountBefore = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?`).bind(userId).first()).n
 
     const res = await authed('/account/change-plan', 'token-changeplan-card@example.com', 'POST', { plan: 'quarterly' })
     expect(res.status).toBe(200)
     const data = await res.json()
     expect(data.success).toBe(true)
     expect(data.plan).toBe('quarterly')
-    expect(data.new_end_date).toBeTruthy()
+    expect(data.charge_date).toBe(before.end_date)
 
-    // Old row is superseded so the renewal cron can never charge it again
-    const old = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(oldId).first()
-    expect(old.status).toBe('expired')
-    expect(old.auto_renew).toBe(0)
+    // Same membership row: plan switched in place, expiry date unchanged, auto-renew on
+    const after = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(membershipId).first()
+    expect(after.plan).toBe('quarterly')
+    expect(after.auto_renew).toBe(1)
+    expect(after.end_date).toBe(before.end_date)
+    expect(after.renewal_attempts).toBe(0)
 
-    // New row: active, auto-renew on, stacked from the old end date
-    const active = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'active'`).bind(userId).first()
-    expect(active.plan).toBe('quarterly')
-    expect(active.auto_renew).toBe(1)
-    expect(active.payment_instrument_id).toBe('instr-1')
-    expect(new Date(active.end_date).getTime()).toBeGreaterThan(new Date(active.start_date).getTime())
-
-    // Charged amount recorded as a PAID membership transaction
-    const tx = await env.DB.prepare(`SELECT * FROM transactions WHERE reference_id = ? AND transaction_type = 'membership'`).bind(active.id).first()
-    expect(tx.payment_status).toBe('PAID')
-    expect(tx.amount).toBe('25')
-    expect(tx.order_ref.startsWith('PLANCHANGE-')).toBe(true)
+    // Nothing was charged: no new transaction rows were created
+    const txCountAfter = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?`).bind(userId).first()).n
+    expect(txCountAfter).toBe(txCountBefore)
   })
 
-  test('plan change without a saved card goes through setup checkout and confirm', async () => {
+  test('plan change without a saved card completes via card setup and confirm', async () => {
     await addService('annual', '90.00', 12)
     const userId = await makeUser('changeplan-nocard@example.com')
-    const oldId = await makeActiveMembership(userId, 0)
+    const membershipId = await makeActiveMembership(userId, 0)
+    const before = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(membershipId).first()
 
     const res = await authed('/account/change-plan', 'token-changeplan-nocard@example.com', 'POST', { plan: 'annual' })
     expect(res.status).toBe(200)
@@ -386,29 +383,34 @@ describe('plan change flows', () => {
     expect(data.requires_payment_setup).toBe(true)
     expect(data.checkout_id).toBeTruthy()
     expect(data.order_ref.startsWith('PLANCHANGE-')).toBe(true)
+    expect(data.charge_date).toBe(before.end_date)
 
-    // A pending membership row exists for the new plan until the card is saved
-    const pending = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'pending'`).bind(userId).first()
-    expect(pending.plan).toBe('annual')
-    expect(pending.auto_renew).toBe(1)
+    // Nothing changes until the card is saved
+    const mid = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(membershipId).first()
+    expect(mid.plan).toBe('monthly')
+    expect(mid.auto_renew).toBe(0)
 
     // Frontend polls the confirm endpoint after the widget reports success
-    const confirm = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`, 'token-changeplan-nocard@example.com')
+    const confirm = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}&plan=annual`, 'token-changeplan-nocard@example.com')
     expect(confirm.status).toBe(200)
     const cd = await confirm.json()
     expect(cd.success).toBe(true)
     expect(cd.status).toBe('completed')
     expect(cd.plan).toBe('annual')
 
-    const active = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'active'`).bind(userId).first()
-    expect(active.plan).toBe('annual')
-    expect(active.auto_renew).toBe(1)
+    // Plan switched in place with the expiry date unchanged and auto-renew on
+    const after = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(membershipId).first()
+    expect(after.plan).toBe('annual')
+    expect(after.auto_renew).toBe(1)
+    expect(after.end_date).toBe(before.end_date)
+    expect(after.payment_instrument_id).toBe('test-instrument-id')
 
-    const old = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(oldId).first()
-    expect(old.status).toBe('expired')
+    // The card setup transaction is marked paid
+    const tx = await env.DB.prepare('SELECT * FROM transactions WHERE order_ref = ?').bind(data.order_ref).first()
+    expect(tx.payment_status).toBe('PAID')
 
-    // Confirming again is idempotent (webhook may have finalised first)
-    const again = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`, 'token-changeplan-nocard@example.com')
+    // Confirming again is idempotent
+    const again = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}&plan=annual`, 'token-changeplan-nocard@example.com')
     const ad = await again.json()
     expect(ad.success).toBe(true)
     expect(ad.status).toBe('completed')
