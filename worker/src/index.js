@@ -1174,6 +1174,22 @@ async function getActiveMembership(db, identityId) {
 }
 
 /**
+ * When a membership activates for a user (purchase, plan change), retire any
+ * OTHER active membership rows. Leaving the previous row active would let the
+ * renewal cron charge the superseded plan alongside the new one.
+ */
+async function supersedeOtherActiveMemberships(db, userId, keepId) {
+  const res = await db.prepare(`
+    UPDATE memberships
+    SET status = 'expired', auto_renew = 0
+    WHERE user_id = ? AND status = 'active' AND id != ?
+  `).bind(userId, keepId).run()
+  if (res?.meta?.changes) {
+    console.log(`[supersede] Retired ${res.meta.changes} other active membership(s) for user ${userId} (kept membership ${keepId})`)
+  }
+}
+
+/**
  * Fetch pricing and details for a membership plan
  * @param {Object} db - Database connection
  * @param {string} planCode - Plan code (monthly, quarterly, annual)
@@ -1367,8 +1383,10 @@ async function activateMembership(db, env, { membershipId, membership, paymentId
     'UPDATE memberships SET status = "active", start_date = ?, end_date = ?, payment_id = ?, payment_instrument_id = ? WHERE id = ?'
   ).bind(toIso(baseStart), toIso(end), actualPaymentId, instrumentId, membershipId).run()
 
+  await supersedeOtherActiveMemberships(db, identityId, membershipId)
+
   await clearFreeTrialChargeScheduling(db, { userId: identityId, activeMembershipId: membershipId })
-  
+
   return { startDate: toIso(baseStart), endDate: toIso(end), instrumentId, actualPaymentId }
 }
 
@@ -3539,6 +3557,41 @@ function getWelcomeEmail(membership, user, autoRenew) {
   }
 }
 
+/**
+ * Plan change confirmation email.
+ * Sent when an active member switches plan (e.g. quarterly to annual). The new
+ * plan is charged immediately and starts when the current membership ends.
+ */
+function getPlanChangeEmail({ membership, previousPlan, user, amount, currency }) {
+  const newPlanName = PLAN_NAMES[membership.plan] || membership.plan
+  const previousPlanName = PLAN_NAMES[previousPlan] || previousPlan
+  const content = `
+    <p>Hi ${user.name || 'there'},</p>
+    <p>You've changed your membership plan from <strong>${previousPlanName}</strong> to <strong>${newPlanName}</strong>.</p>
+    <ul>
+      <li><strong>New Plan:</strong> ${newPlanName}</li>
+      <li><strong>Charged Today:</strong> ${formatPrice(amount, currency)}</li>
+      <li><strong>New Plan Starts:</strong> ${formatDate(membership.start_date)}</li>
+      <li><strong>Valid Until:</strong> ${formatDate(membership.end_date)}</li>
+      <li><strong>Auto-Renewal:</strong> Enabled</li>
+    </ul>
+    <p>Your new plan starts when your current membership ends, and your membership is valid until the date above. Your card will then be charged automatically for your ${newPlanName} membership each time it is due.</p>
+    <p>You can manage auto-renewal at any time from your <a href="${addUtmParams('https://dicebastion.com/account', 'email', 'transactional', 'plan_change')}">account page</a>.</p>
+    <p>See you at the club!</p>
+    <p>— The Dice Bastion Team</p>
+  `
+  
+  return {
+    subject: `Your Dice Bastion membership is now ${newPlanName}`,
+    html: createEmailTemplate({
+      headerTitle: `You're now on the ${newPlanName} plan`,
+      content,
+      headerColor: '#2563eb',
+      headerGradient: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)'
+    })
+  }
+}
+
 // ============================================================================
 // GENERAL USER LOGIN/LOGOUT ENDPOINTS (for all users)
 // ============================================================================
@@ -4469,13 +4522,343 @@ app.post('/account/cancel-auto-renewal', async c => {
       day: 'numeric'
     })
     
-    return c.json({ 
+    return c.json({
       success: true,
       message: `Auto-renewal cancelled. Your membership will remain active until ${formattedEndDate}.`,
       end_date: membership.end_date
     })
   } catch (error) {
     console.error('[Cancel Auto-Renewal] ERROR:', error)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+// Change membership plan for the user's active membership (e.g. quarterly to annual).
+// The new plan is charged immediately and starts when the current membership ends
+// (stacking, same as buying a plan while active). The new membership always gets
+// auto-renewal enabled; the old membership row is superseded so the renewal cron
+// never charges the abandoned plan.
+app.post('/account/change-plan', async c => {
+  try {
+    const sessionToken = c.req.header('X-Session-Token')
+    if (!sessionToken) return c.json({ error: 'no_session_token' }, 401)
+
+    const session = await c.env.DB.prepare(`
+      SELECT us.user_id, u.email, u.name
+      FROM user_sessions us
+      JOIN users u ON us.user_id = u.user_id
+      WHERE us.session_token = ? AND us.expires_at > datetime('now')
+    `).bind(sessionToken).first()
+    if (!session) return c.json({ error: 'invalid_session' }, 401)
+
+    const { plan } = await c.req.json()
+    if (!plan || typeof plan !== 'string' || !PLAN_NAMES[plan]) {
+      return c.json({ error: 'unknown_plan' }, 400)
+    }
+
+    const membership = await c.env.DB.prepare(`
+      SELECT * FROM memberships
+      WHERE user_id = ? AND status = 'active'
+      ORDER BY end_date DESC LIMIT 1
+    `).bind(session.user_id).first()
+    if (!membership) return c.json({ error: 'no_active_membership' }, 404)
+    if (membership.is_free_trial === 1) {
+      return c.json({ error: 'free_trial_not_supported', message: 'Plan changes are not available during a free trial.' }, 400)
+    }
+    if (plan === membership.plan) {
+      return c.json({ error: 'same_plan', message: 'You are already on this plan.' }, 400)
+    }
+
+    const svc = await getServiceForPlan(c.env.DB, plan)
+    if (!svc) return c.json({ error: 'plan_not_available' }, 400)
+    const amount = Number(svc.amount)
+    const currency = svc.currency || 'GBP'
+    const months = Number(svc.months || 0)
+    if (!Number.isFinite(amount) || amount <= 0 || months <= 0) return c.json({ error: 'plan_not_configured' }, 400)
+
+    const instrument = await getActivePaymentInstrument(c.env.DB, session.user_id)
+    const orderRef = `PLANCHANGE-${membership.id}-${crypto.randomUUID()}`
+
+    // No saved card: create a card-setup checkout (auth + instant reimburse) and
+    // finalise the change once the card is saved (see /account/change-plan/confirm).
+    if (!instrument) {
+      const pendingRow = await c.env.DB.prepare(`
+        INSERT INTO memberships (user_id, plan, status, auto_renew, order_ref)
+        VALUES (?, ?, 'pending', 1, ?) RETURNING id
+      `).bind(session.user_id, plan, orderRef).first()
+      const pendingId = pendingRow?.id
+
+      let checkout
+      try {
+        const customerId = await getOrCreateSumUpCustomer(c.env, { id: session.user_id, email: session.email, name: session.name })
+        checkout = await createCheckout(c.env, {
+          amount,
+          currency,
+          orderRef,
+          title: `Dice Bastion ${plan} membership`,
+          description: `Card setup for ${plan} membership plan change`,
+          savePaymentInstrument: true,
+          customerId,
+          redirectUrl: `${siteUrl(c.env)}/account`
+        })
+      } catch (err) {
+        console.error('[change-plan] Checkout creation failed:', err)
+        if (pendingId) await c.env.DB.prepare('DELETE FROM memberships WHERE id = ? AND status = \'pending\'').bind(pendingId).run()
+        return c.json({ error: 'checkout_failed', message: 'We could not start the payment. Please try again in a minute.' }, 502)
+      }
+      if (!checkout?.id) {
+        console.error('[change-plan] Checkout missing id:', checkout)
+        if (pendingId) await c.env.DB.prepare('DELETE FROM memberships WHERE id = ? AND status = \'pending\'').bind(pendingId).run()
+        return c.json({ error: 'checkout_failed', message: 'We could not start the payment. Please try again in a minute.' }, 502)
+      }
+
+      await c.env.DB.prepare(`
+        INSERT INTO transactions (transaction_type, reference_id, user_id, email, name, order_ref,
+                                  checkout_id, amount, currency, payment_status, consent_at)
+        VALUES ('membership', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      `).bind(pendingId, session.user_id, session.email, session.name, orderRef, checkout.id,
+              String(amount), currency, toIso(new Date())).run()
+
+      console.log('[change-plan] Card setup required for plan change:', { orderRef, plan, userId: session.user_id })
+      return c.json({
+        success: false,
+        requires_payment_setup: true,
+        checkout_id: checkout.id,
+        order_ref: orderRef,
+        plan,
+        amount,
+        currency,
+        message: 'Please add a payment method to complete your plan change.'
+      })
+    }
+
+    // Saved card on file: charge it now and switch immediately.
+    let charge
+    try {
+      charge = await chargePaymentInstrument(
+        c.env, session.user_id, instrument.instrument_id, amount, currency, orderRef,
+        `Dice Bastion ${plan} membership plan change`
+      )
+    } catch (err) {
+      console.error('[change-plan] Charge failed:', err)
+      return c.json({ error: 'charge_failed', message: 'Your card was declined. Please check your card details or update your payment method.' }, 402)
+    }
+    if (!charge || !isCheckoutPaid(charge)) {
+      console.error('[change-plan] Charge not paid:', charge?.status)
+      return c.json({ error: 'charge_failed', message: 'Your card was declined. Please check your card details or update your payment method.' }, 402)
+    }
+
+    const now = new Date()
+    const currentEnd = new Date(membership.end_date)
+    const baseStart = currentEnd > now ? currentEnd : now
+    const end = addMonths(baseStart, months)
+
+    const inserted = await c.env.DB.prepare(`
+      INSERT INTO memberships (user_id, plan, status, start_date, end_date, payment_id, order_ref,
+                               auto_renew, payment_instrument_id, amount, currency)
+      VALUES (?, ?, 'active', ?, ?, ?, ?, 1, ?, ?, ?) RETURNING id
+    `).bind(session.user_id, plan, toIso(baseStart), toIso(end), charge.id, orderRef,
+            instrument.instrument_id, String(amount), currency).first()
+    const newMembershipId = inserted?.id
+
+    await supersedeOtherActiveMemberships(c.env.DB, session.user_id, newMembershipId)
+
+    await c.env.DB.prepare(`
+      INSERT INTO transactions (transaction_type, reference_id, user_id, email, name, order_ref,
+                                payment_id, amount, currency, payment_status, consent_at)
+      VALUES ('membership', ?, ?, ?, ?, ?, ?, ?, ?, 'PAID', ?)
+    `).bind(newMembershipId, session.user_id, session.email, session.name, orderRef, charge.id,
+            String(amount), currency, toIso(new Date())).run()
+
+    console.log(`[change-plan] User ${session.user_id} changed plan ${membership.plan} -> ${plan} (membership ${newMembershipId})`)
+
+    // Plan change confirmation email (non-blocking)
+    try {
+      const user = await c.env.DB.prepare('SELECT * FROM users WHERE user_id = ?').bind(session.user_id).first()
+      if (user) {
+        const emailContent = getPlanChangeEmail({
+          membership: { plan, start_date: toIso(baseStart), end_date: toIso(end) },
+          previousPlan: membership.plan,
+          user,
+          amount: String(amount),
+          currency
+        })
+        await sendEmail(c.env, {
+          to: user.email,
+          ...emailContent,
+          emailType: 'membership_plan_change',
+          relatedId: newMembershipId,
+          relatedType: 'membership',
+          metadata: { previous_plan: membership.plan, new_plan: plan }
+        })
+      }
+    } catch (emailError) {
+      console.error('[change-plan] Failed to send plan change email:', emailError)
+    }
+
+    return c.json({
+      success: true,
+      plan,
+      new_end_date: toIso(end),
+      amount,
+      currency,
+      message: `Your plan has been changed. Your ${PLAN_NAMES[plan]} membership starts ${formatDate(toIso(baseStart))} and is valid until ${formatDate(toIso(end))}.`
+    })
+  } catch (error) {
+    console.error('[Change Plan] ERROR:', error)
+    return c.json({ error: 'internal_error' }, 500)
+  }
+})
+
+// Finalise a plan change started through /account/change-plan when the member had
+// no saved card. Verifies the setup checkout, saves the card, charges the real
+// plan price and activates the new membership (stacked from the current end date).
+app.get('/account/change-plan/confirm', async c => {
+  try {
+    const sessionToken = c.req.header('X-Session-Token')
+    if (!sessionToken) return c.json({ error: 'no_session_token' }, 401)
+
+    const session = await c.env.DB.prepare(`
+      SELECT us.user_id FROM user_sessions us
+      WHERE us.session_token = ? AND us.expires_at > datetime('now')
+    `).bind(sessionToken).first()
+    if (!session) return c.json({ error: 'invalid_session' }, 401)
+
+    const orderRef = c.req.query('orderRef')
+    if (!orderRef || !orderRef.startsWith('PLANCHANGE-')) {
+      return c.json({ error: 'invalid_order_ref' }, 400)
+    }
+
+    const transaction = await c.env.DB.prepare(`
+      SELECT * FROM transactions
+      WHERE order_ref = ? AND transaction_type = 'membership' AND user_id = ?
+    `).bind(orderRef, session.user_id).first()
+    if (!transaction) return c.json({ error: 'order_not_found' }, 404)
+
+    const pending = await c.env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(transaction.reference_id).first()
+    if (!pending) return c.json({ error: 'membership_not_found' }, 404)
+
+    // The webhook may have finalised this plan change first
+    if (pending.status === 'active') {
+      return c.json({
+        success: true,
+        status: 'completed',
+        plan: pending.plan,
+        new_end_date: pending.end_date
+      })
+    }
+
+    let payment
+    try { payment = await fetchPayment(c.env, transaction.checkout_id) }
+    catch (e) {
+      console.error('[change-plan/confirm] Fetch payment failed:', e)
+      return c.json({ success: false, status: 'pending' })
+    }
+
+    if (!isCheckoutPaid(payment)) {
+      const currentStatus = payment?.status || 'PENDING'
+      const txStatuses = payment?.transactions?.map(t => t.status) || []
+      const hasFailed = txStatuses.includes('FAILED') || currentStatus === 'FAILED'
+      const hasDeclined = txStatuses.includes('DECLINED') || currentStatus === 'DECLINED'
+      if (hasFailed || hasDeclined) {
+        await c.env.DB.prepare(`
+          UPDATE transactions SET payment_status = ?, updated_at = ? WHERE id = ?
+        `).bind(hasDeclined ? 'DECLINED' : 'FAILED', toIso(new Date()), transaction.id).run()
+        return c.json({
+          success: false,
+          status: hasDeclined ? 'DECLINED' : 'FAILED',
+          message: 'Your card was declined. Please try a different card.'
+        })
+      }
+      return c.json({ success: false, status: 'pending' })
+    }
+
+    // Setup checkout is authorised and instantly reimbursed — save the card,
+    // then charge the real plan price with the saved instrument.
+    const instrumentId = await savePaymentInstrument(c.env.DB, session.user_id, transaction.checkout_id, c.env)
+    let actualPaymentId = payment.id
+    if (instrumentId) {
+      const charge = await chargeMembershipAfterTokenization(c.env, c.env.DB, {
+        identityId: session.user_id,
+        membershipId: pending.id,
+        membership: pending,
+        instrumentId,
+        transaction
+      })
+      if (!charge.ok) {
+        console.error('[change-plan/confirm] Real charge failed:', charge.status)
+        await c.env.DB.prepare(`
+          UPDATE transactions SET payment_status = ?, updated_at = ? WHERE id = ?
+        `).bind(charge.status === 'DECLINED' ? 'DECLINED' : 'FAILED', toIso(new Date()), transaction.id).run()
+        return c.json({
+          success: false,
+          status: charge.status === 'DECLINED' ? 'DECLINED' : 'FAILED',
+          message: charge.status === 'DECLINED'
+            ? 'Your card was declined. Please use a different card.'
+            : 'Payment failed. Please check your card details and try again.'
+        })
+      }
+      actualPaymentId = charge.paymentId
+    } else {
+      console.error('[change-plan/confirm] Failed to save payment instrument, cannot charge')
+      return c.json({ success: false, status: 'failed', message: 'We could not save your card. Please try again.' })
+    }
+
+    // Activate the new plan, stacked from the current membership's end date
+    const svc = await getServiceForPlan(c.env.DB, pending.plan)
+    const months = Number(svc?.months || 0)
+    const now = new Date()
+    const activeExisting = await getActiveMembership(c.env.DB, session.user_id)
+    const currentEnd = activeExisting ? new Date(activeExisting.end_date) : null
+    const baseStart = currentEnd && currentEnd > now ? currentEnd : now
+    const end = addMonths(baseStart, months)
+
+    await c.env.DB.prepare(`
+      UPDATE memberships
+      SET status = 'active', start_date = ?, end_date = ?, payment_id = ?, payment_instrument_id = ?
+      WHERE id = ?
+    `).bind(toIso(baseStart), toIso(end), actualPaymentId, instrumentId, pending.id).run()
+
+    await supersedeOtherActiveMemberships(c.env.DB, session.user_id, pending.id)
+
+    await c.env.DB.prepare(`
+      UPDATE transactions SET payment_status = 'PAID', payment_id = ?, updated_at = ? WHERE id = ?
+    `).bind(actualPaymentId, toIso(new Date()), transaction.id).run()
+
+    console.log(`[change-plan/confirm] User ${session.user_id} plan change to ${pending.plan} activated (membership ${pending.id})`)
+
+    // Plan change confirmation email (non-blocking)
+    try {
+      const user = await c.env.DB.prepare('SELECT * FROM users WHERE user_id = ?').bind(session.user_id).first()
+      if (user) {
+        const emailContent = getPlanChangeEmail({
+          membership: { plan: pending.plan, start_date: toIso(baseStart), end_date: toIso(end) },
+          previousPlan: activeExisting ? activeExisting.plan : null,
+          user,
+          amount: transaction.amount,
+          currency: transaction.currency
+        })
+        await sendEmail(c.env, {
+          to: user.email,
+          ...emailContent,
+          emailType: 'membership_plan_change',
+          relatedId: pending.id,
+          relatedType: 'membership',
+          metadata: { previous_plan: activeExisting ? activeExisting.plan : null, new_plan: pending.plan }
+        })
+      }
+    } catch (emailError) {
+      console.error('[change-plan/confirm] Failed to send plan change email:', emailError)
+    }
+
+    return c.json({
+      success: true,
+      status: 'completed',
+      plan: pending.plan,
+      new_end_date: toIso(end)
+    })
+  } catch (error) {
+    console.error('[Change Plan Confirm] ERROR:', error)
     return c.json({ error: 'internal_error' }, 500)
   }
 })
@@ -5256,13 +5639,15 @@ app.get('/membership/confirm', async (c) => {
   
   // Update membership status
   await c.env.DB.prepare(`
-    UPDATE memberships 
-    SET status = "active", 
-        start_date = ?, 
-        end_date = ?, 
+    UPDATE memberships
+    SET status = "active",
+        start_date = ?,
+        end_date = ?,
         payment_instrument_id = ?
     WHERE id = ?
   `).bind(toIso(baseStart), toIso(end), instrumentId, pending.id).run()
+
+  await supersedeOtherActiveMemberships(c.env.DB, identityId, pending.id)
 
   await clearFreeTrialChargeScheduling(c.env.DB, { userId: identityId, activeMembershipId: pending.id })
 
@@ -6044,6 +6429,12 @@ app.post('/webhooks/sumup', async (c) => {
   const pending = await c.env.DB.prepare('SELECT * FROM memberships WHERE order_ref = ?').bind(orderRef).first()
   if (!pending) return c.json({ ok: false, error: 'order_not_found' }, 404)
 
+  // Already activated by the browser confirm path — charging again would double-bill
+  if (pending.status === 'active') {
+    console.log('[webhook] Membership already active, skipping:', orderRef)
+    return c.json({ ok: true, status: 'already_active' })
+  }
+
   const svc = await getServiceForPlan(c.env.DB, pending.plan)
   if (!svc) return c.json({ ok: false, error: 'plan_not_configured' }, 400)
   if (currency && svc.currency && currency !== svc.currency) return c.json({ ok: false, error: 'currency_mismatch' }, 400)
@@ -6136,20 +6527,33 @@ app.post('/webhooks/sumup', async (c) => {
   await c.env.DB.prepare('UPDATE memberships SET status = "active", start_date = ?, end_date = ?, payment_id = ?, payment_instrument_id = ? WHERE id = ?')
     .bind(toIso(start), toIso(end), actualPaymentId, instrumentId, pending.id).run()
 
+  await supersedeOtherActiveMemberships(c.env.DB, identityId, pending.id)
+
   await clearFreeTrialChargeScheduling(c.env.DB, { userId: identityId, activeMembershipId: pending.id })
   
   // Send welcome email (critical - works even if user closed browser)
   const user = await c.env.DB.prepare('SELECT * FROM users WHERE user_id = ?').bind(identityId).first()
   if (user) {
     const updatedMembership = { ...pending, end_date: toIso(end) }
-    const emailContent = getWelcomeEmail(updatedMembership, user, pending.auto_renew === 1)
-    await sendEmail(c.env, { 
-      to: user.email, 
+    const isPlanChange = orderRef.startsWith('PLANCHANGE-')
+    const emailContent = isPlanChange && memberActive
+      ? getPlanChangeEmail({
+          membership: updatedMembership,
+          previousPlan: memberActive.plan,
+          user,
+          amount: transaction ? transaction.amount : null,
+          currency: transaction ? transaction.currency : svc.currency
+        })
+      : getWelcomeEmail(updatedMembership, user, pending.auto_renew === 1)
+    await sendEmail(c.env, {
+      to: user.email,
       ...emailContent,
-      emailType: 'membership_welcome',
+      emailType: isPlanChange && memberActive ? 'membership_plan_change' : 'membership_welcome',
       relatedId: pending.id,
       relatedType: 'membership',
-      metadata: { plan: pending.plan, auto_renew: pending.auto_renew }
+      metadata: isPlanChange && memberActive
+        ? { previous_plan: memberActive.plan, new_plan: pending.plan }
+        : { plan: pending.plan, auto_renew: pending.auto_renew }
     }).catch(err => {
       console.error('Webhook email failed:', err)
       // Don't fail webhook if email fails
@@ -13948,6 +14352,29 @@ async function processAutoRenewals(env) {
         SET payment_status = 'abandoned', updated_at = ?
         WHERE transaction_type = 'free_trial'
           AND payment_status = 'pending'
+          AND created_at < ?
+      `).bind(toIso(now), staleCutoff).run()
+    }
+
+    // ========================================================================
+    // STEP 3d: Clean up stale pending plan-change checkouts
+    // ========================================================================
+    console.log(`[CRON] Step 3d: Cleaning up stale pending plan-change memberships...`)
+    const stalePlanChangeResult = await env.DB.prepare(`
+      DELETE FROM memberships
+      WHERE status = 'pending'
+        AND order_ref LIKE 'PLANCHANGE-%'
+        AND created_at < ?
+    `).bind(staleCutoff).run()
+    const stalePlanChangeCount = stalePlanChangeResult.meta?.changes || 0
+    if (stalePlanChangeCount > 0) {
+      console.log(`[CRON] Cleaned up ${stalePlanChangeCount} stale pending plan-change checkout(s)`)
+      await env.DB.prepare(`
+        UPDATE transactions
+        SET payment_status = 'abandoned', updated_at = ?
+        WHERE transaction_type = 'membership'
+          AND payment_status = 'pending'
+          AND order_ref LIKE 'PLANCHANGE-%'
           AND created_at < ?
       `).bind(toIso(now), staleCutoff).run()
     }

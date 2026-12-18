@@ -901,7 +901,7 @@ For those able to give a bit more, or for those of you who can't afford a member
   function showActiveGuard(endDate){
     Modal.alert({
       title: 'You\'re already a member',
-      message: `Your membership is active until <strong>${formatDateOnly(endDate)}</strong>. You can renew when it expires.`,
+      message: `Your membership is active until <strong>${formatDateOnly(endDate)}</strong>. To switch to a different plan, you can <a href="/account">change your membership plan from your account page</a>. You can also renew when it expires.`,
       buttonText: 'OK'
     });
   }

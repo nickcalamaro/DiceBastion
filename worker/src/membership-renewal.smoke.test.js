@@ -335,3 +335,104 @@ describe('auto-renewal flows', () => {
     expect(m.auto_renew).toBe(0)
   })
 })
+
+describe('plan change flows', () => {
+  async function addService(code, amount, months) {
+    await env.DB.prepare(`INSERT INTO services (code, name, amount, currency, months, active) VALUES (?, ?, ?, 'GBP', ?, 1)`)
+      .bind(code, code, amount, months).run()
+  }
+
+  test('POST /account/change-plan with a saved card charges it and supersedes the old plan', async () => {
+    await addService('quarterly', '25.00', 3)
+    const userId = await makeUser('changeplan-card@example.com')
+    const oldId = await makeActiveMembership(userId, 0)
+    await addInstrument(userId)
+
+    const res = await authed('/account/change-plan', 'token-changeplan-card@example.com', 'POST', { plan: 'quarterly' })
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.success).toBe(true)
+    expect(data.plan).toBe('quarterly')
+    expect(data.new_end_date).toBeTruthy()
+
+    // Old row is superseded so the renewal cron can never charge it again
+    const old = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(oldId).first()
+    expect(old.status).toBe('expired')
+    expect(old.auto_renew).toBe(0)
+
+    // New row: active, auto-renew on, stacked from the old end date
+    const active = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'active'`).bind(userId).first()
+    expect(active.plan).toBe('quarterly')
+    expect(active.auto_renew).toBe(1)
+    expect(active.payment_instrument_id).toBe('instr-1')
+    expect(new Date(active.end_date).getTime()).toBeGreaterThan(new Date(active.start_date).getTime())
+
+    // Charged amount recorded as a PAID membership transaction
+    const tx = await env.DB.prepare(`SELECT * FROM transactions WHERE reference_id = ? AND transaction_type = 'membership'`).bind(active.id).first()
+    expect(tx.payment_status).toBe('PAID')
+    expect(tx.amount).toBe('25')
+    expect(tx.order_ref.startsWith('PLANCHANGE-')).toBe(true)
+  })
+
+  test('plan change without a saved card goes through setup checkout and confirm', async () => {
+    await addService('annual', '90.00', 12)
+    const userId = await makeUser('changeplan-nocard@example.com')
+    const oldId = await makeActiveMembership(userId, 0)
+
+    const res = await authed('/account/change-plan', 'token-changeplan-nocard@example.com', 'POST', { plan: 'annual' })
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.success).toBe(false)
+    expect(data.requires_payment_setup).toBe(true)
+    expect(data.checkout_id).toBeTruthy()
+    expect(data.order_ref.startsWith('PLANCHANGE-')).toBe(true)
+
+    // A pending membership row exists for the new plan until the card is saved
+    const pending = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'pending'`).bind(userId).first()
+    expect(pending.plan).toBe('annual')
+    expect(pending.auto_renew).toBe(1)
+
+    // Frontend polls the confirm endpoint after the widget reports success
+    const confirm = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`, 'token-changeplan-nocard@example.com')
+    expect(confirm.status).toBe(200)
+    const cd = await confirm.json()
+    expect(cd.success).toBe(true)
+    expect(cd.status).toBe('completed')
+    expect(cd.plan).toBe('annual')
+
+    const active = await env.DB.prepare(`SELECT * FROM memberships WHERE user_id = ? AND status = 'active'`).bind(userId).first()
+    expect(active.plan).toBe('annual')
+    expect(active.auto_renew).toBe(1)
+
+    const old = await env.DB.prepare('SELECT * FROM memberships WHERE id = ?').bind(oldId).first()
+    expect(old.status).toBe('expired')
+
+    // Confirming again is idempotent (webhook may have finalised first)
+    const again = await authed(`/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`, 'token-changeplan-nocard@example.com')
+    const ad = await again.json()
+    expect(ad.success).toBe(true)
+    expect(ad.status).toBe('completed')
+  })
+
+  test('POST /account/change-plan validates input and state', async () => {
+    const userId = await makeUser('changeplan-invalid@example.com')
+    await makeActiveMembership(userId, 0)
+
+    // No session token
+    const unauth = await authed('/account/change-plan', '', 'POST', { plan: 'quarterly' })
+    expect(unauth.status).toBe(401)
+
+    // Unknown plan
+    const unknown = await authed('/account/change-plan', 'token-changeplan-invalid@example.com', 'POST', { plan: 'weekly' })
+    expect(unknown.status).toBe(400)
+
+    // Same plan as the current one
+    const same = await authed('/account/change-plan', 'token-changeplan-invalid@example.com', 'POST', { plan: 'monthly' })
+    expect(same.status).toBe(400)
+
+    // No active membership (user exists but has never joined)
+    await makeUser('nomembership@example.com')
+    const noMembership = await authed('/account/change-plan', 'token-nomembership@example.com', 'POST', { plan: 'monthly' })
+    expect(noMembership.status).toBe(404)
+  })
+})

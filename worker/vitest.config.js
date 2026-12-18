@@ -36,8 +36,13 @@ export default defineWorkersConfig({
               }
 
               if (path.includes('/internal/charge')) {
+                let orderRef = 'test'
+                try {
+                  const body = await request.clone().json()
+                  orderRef = body.orderRef || 'test'
+                } catch { /* keep default */ }
                 return new Response(JSON.stringify({
-                  id: 'test-payment-id',
+                  id: `pay-${orderRef}`,
                   status: 'PAID'
                 }), {
                   headers: { 'Content-Type': 'application/json' }
@@ -46,12 +51,22 @@ export default defineWorkersConfig({
 
               // Payment status lookup used by fetchPayment() in confirm flows
               if (path.includes('/internal/payment/')) {
+                const checkoutId = path.split('/').pop()
                 return new Response(JSON.stringify({
-                  id: 'test-payment-id',
+                  id: `pay-fetch-${checkoutId}`,
                   status: 'PAID',
                   amount: 10,
                   currency: 'GBP',
                   transactions: [{ status: 'PAID' }]
+                }), {
+                  headers: { 'Content-Type': 'application/json' }
+                })
+              }
+
+              // Card tokenization lookup used by savePaymentInstrument()
+              if (path.includes('/internal/payment-instrument')) {
+                return new Response(JSON.stringify({
+                  instrument_id: 'test-instrument-id'
                 }), {
                   headers: { 'Content-Type': 'application/json' }
                 })

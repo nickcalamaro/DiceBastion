@@ -103,6 +103,30 @@ Go to Login
 <!-- Status Message -->
 <div id="auto-renewal-message" style="display: none; margin-top: 1rem; padding: 0.75rem; border-radius: 6px; font-size: 0.875rem;"></div>
 </div>
+
+<!-- Change Membership Plan -->
+<div id="change-plan-section" style="display: none; margin-top: 1.5rem; padding: 1rem; border-radius: 8px; border: 1px solid rgb(var(--color-neutral-200));">
+<h3 style="margin: 0 0 0.5rem 0; font-size: 1rem; font-weight: 600;">Change Membership Plan</h3>
+<p class="text-muted" style="margin: 0 0 0.25rem 0; font-size: 0.875rem;">
+    Switch to a different plan. You will be charged the new plan price today and your new plan starts when your current membership ends on <strong id="change-plan-expiry-date"></strong>.
+</p>
+<p style="margin: 0 0 1rem 0; font-size: 0.875rem; color: rgb(var(--color-primary-700));">
+    <strong>Changing your membership tier will set your account to auto-renew. This can be configured in your account settings.</strong>
+</p>
+<div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+    <label for="change-plan-select" style="font-size: 0.875rem; font-weight: 600;">New plan</label>
+    <select id="change-plan-select" class="form-input" style="width: auto;"></select>
+    <button id="change-plan-btn" class="btn btn-primary" style="padding: 0.5rem 1rem; font-size: 0.875rem;">
+    Change Plan
+    </button>
+</div>
+<!-- SumUp Payment Widget Container (shown when no card is on file) -->
+<div id="sumup-change-plan-container" style="display: none; margin-top: 1.5rem;">
+    <h4 style="margin: 0 0 1rem 0; font-size: 0.875rem; font-weight: 600;">Add Payment Method</h4>
+    <div id="sumup-change-plan-widget"></div>
+</div>
+<div id="change-plan-message" style="display: none; margin-top: 1rem; padding: 0.75rem; border-radius: 6px; font-size: 0.875rem;"></div>
+</div>
 <!-- Payment Failed Notice -->
 <div id="payment-failed-section" style="display: none; margin-top: 1.5rem; padding: 1rem; border-radius: 8px; background: #fee2e2; border: 1px solid #fca5a5;">
   <div style="display: flex; align-items: start; gap: 1rem;">
@@ -496,6 +520,25 @@ if (data.membership.renewal_attempts > 0 && data.membership.renewal_failed_at) {
     paymentFailedSection.style.display = 'none';
 }
 }
+
+// Change plan section (hidden during free trials)
+const changePlanSection = document.getElementById('change-plan-section');
+if (changePlanSection) {
+if (isFreeTrial) {
+    changePlanSection.style.display = 'none';
+} else {
+    changePlanSection.style.display = 'block';
+    const changePlanExpiryEl = document.getElementById('change-plan-expiry-date');
+    if (changePlanExpiryEl) {
+    changePlanExpiryEl.textContent = endDate.toLocaleDateString('en-GB', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+    });
+    }
+    populateChangePlanOptions(data.membership.plan);
+}
+}
 } else if (membershipActiveEl && membershipInactiveEl) {
 membershipActiveEl.style.display = 'none';
 membershipInactiveEl.style.display = 'block';
@@ -545,6 +588,12 @@ const autoRenewalControls = document.getElementById('auto-renewal-controls');
 if (autoRenewalControls) {
 autoRenewalControls.style.display = 'none';
 }
+
+// Hide change plan controls if no active membership
+const changePlanSectionInactive = document.getElementById('change-plan-section');
+if (changePlanSectionInactive) {
+changePlanSectionInactive.style.display = 'none';
+}
 }
 
 // Email preferences
@@ -557,6 +606,9 @@ setupEmailPreferenceListener();
 
 // Set up auto-renewal listeners
 setupAutoRenewalListeners();
+
+// Set up change plan listeners
+setupChangePlanListeners();
 
 // Set up renewal failure listeners
 setupRenewalFailureListeners();
@@ -1075,6 +1127,204 @@ try {
 }
 });
 }
+}
+
+// Handle membership plan changes (e.g. quarterly to annual)
+let membershipPlansCache = null;
+
+async function fetchMembershipPlans() {
+if (membershipPlansCache) return membershipPlansCache;
+try {
+    const resp = await fetch(`${API_BASE}/membership/plans`);
+    const data = await resp.json();
+    membershipPlansCache = (data && data.plans) || [];
+} catch (e) {
+    console.error('Error fetching membership plans:', e);
+    membershipPlansCache = [];
+}
+return membershipPlansCache;
+}
+
+async function populateChangePlanOptions(currentPlan) {
+const selectEl = document.getElementById('change-plan-select');
+if (!selectEl) return;
+const plans = await fetchMembershipPlans();
+const options = plans.filter(p => p.code !== currentPlan);
+if (!options.length) {
+    selectEl.innerHTML = '';
+    selectEl.style.display = 'none';
+    return;
+}
+const sym = c => ({ GBP: '£', EUR: '€', USD: '$' })[String(c || '').toUpperCase()] || '';
+selectEl.style.display = '';
+selectEl.innerHTML = options.map(p =>
+    `<option value="${p.code}">${MEMBERSHIP_PLAN_NAMES[p.code] || p.name || p.code} — ${sym(p.currency)}${p.amount}</option>`
+).join('');
+}
+
+function setupChangePlanListeners() {
+const changeBtn = document.getElementById('change-plan-btn');
+const selectEl = document.getElementById('change-plan-select');
+const messageEl = document.getElementById('change-plan-message');
+const sumupContainer = document.getElementById('sumup-change-plan-container');
+if (!changeBtn || !selectEl || !messageEl) return;
+
+// renderAccountData runs on every reload; bind only once
+if (changeBtn.dataset.changePlanBound === '1') return;
+changeBtn.dataset.changePlanBound = '1';
+
+function showChangePlanMessage(text, kind) {
+    const colors = {
+    info: ['#dbeafe', '#1e40af'],
+    ok: ['#d1fae5', '#065f46'],
+    err: ['#fee2e2', '#991b1b']
+    };
+    const c = colors[kind] || colors.info;
+    messageEl.textContent = text;
+    messageEl.style.background = c[0];
+    messageEl.style.color = c[1];
+    messageEl.style.display = 'block';
+}
+
+function resetChangePlanButton() {
+    changeBtn.disabled = false;
+    changeBtn.textContent = 'Change Plan';
+    changeBtn.style.display = 'inline-block';
+}
+
+changeBtn.addEventListener('click', async () => {
+    const sessionToken = utils.session.get();
+    const plan = selectEl.value;
+    if (!plan || !sessionToken) return;
+
+    const planLabel = selectEl.options[selectEl.selectedIndex] ? selectEl.options[selectEl.selectedIndex].textContent : plan;
+    const userConfirmed = await new Promise(resolve => {
+    Modal.confirm({
+        title: 'Change Membership Plan',
+        message: `Change your membership to ${planLabel}? You will be charged the new plan price today and your new plan starts when your current membership ends. Changing your membership tier will set your account to auto-renew. This can be configured in your account settings.`,
+        confirmText: 'Change Plan',
+        cancelText: 'Keep Current Plan',
+        onConfirm: () => resolve(true),
+        onCancel: () => resolve(false)
+    });
+    });
+    if (!userConfirmed) return;
+
+    try {
+    changeBtn.disabled = true;
+    changeBtn.textContent = 'Processing...';
+    showChangePlanMessage('Processing...', 'info');
+
+    const response = await fetch(`${API_BASE}/account/change-plan`, {
+        method: 'POST',
+        headers: {
+        'Content-Type': 'application/json',
+        'X-Session-Token': sessionToken
+        },
+        body: JSON.stringify({ plan })
+    });
+
+    const data = await response.json();
+
+    if (response.ok && data.success) {
+        // Saved card on file: charged immediately
+        showChangePlanMessage(data.message || 'Your plan has been changed.', 'ok');
+        setTimeout(() => {
+        loadAccountData();
+        }, 1500);
+        return;
+    }
+
+    if (data.requires_payment_setup) {
+        // No saved card: collect one via the SumUp widget, then confirm
+        showChangePlanMessage('Please add your payment method below to complete the plan change.', 'info');
+        if (sumupContainer) {
+        sumupContainer.style.display = 'block';
+        }
+        changeBtn.style.display = 'none';
+
+        try {
+        await window.utils.loadSumUpSdk();
+        await SumUpCard.mount({
+            id: 'sumup-change-plan-widget',
+            checkoutId: data.checkout_id,
+            locale: 'en-GB',
+            country: 'GB',
+            onResponse: async (type, body) => {
+            if (type === 'success') {
+                showChangePlanMessage('Verifying card and processing payment...', 'info');
+                if (sumupContainer) {
+                sumupContainer.style.display = 'none';
+                }
+                let attempts = 0;
+                const maxAttempts = 30;
+                const pollInterval = setInterval(async () => {
+                attempts++;
+                try {
+                    const confirmResponse = await fetch(
+                    `${API_BASE}/account/change-plan/confirm?orderRef=${encodeURIComponent(data.order_ref)}`,
+                    { headers: { 'X-Session-Token': sessionToken } }
+                    );
+                    const confirmData = await confirmResponse.json();
+
+                    if (confirmData.success && confirmData.status === 'completed') {
+                    clearInterval(pollInterval);
+                    showChangePlanMessage('Your plan has been changed. Your new plan starts when your current membership ends and auto-renewal is enabled.', 'ok');
+                    setTimeout(() => {
+                        loadAccountData();
+                    }, 1500);
+                    } else if (confirmData.success === false || confirmData.status === 'FAILED' || confirmData.status === 'DECLINED') {
+                    clearInterval(pollInterval);
+                    showChangePlanMessage(confirmData.message || 'Payment failed. Please try a different card.', 'err');
+                    resetChangePlanButton();
+                    } else if (attempts >= maxAttempts) {
+                    clearInterval(pollInterval);
+                    showChangePlanMessage('Setup timed out. Please refresh and try again.', 'err');
+                    resetChangePlanButton();
+                    }
+                } catch (e) {
+                    console.error('Error polling plan change confirmation:', e);
+                    if (attempts >= maxAttempts) {
+                    clearInterval(pollInterval);
+                    showChangePlanMessage('Error verifying payment. Please refresh and try again.', 'err');
+                    resetChangePlanButton();
+                    }
+                }
+                }, 1000);
+            } else if (type === 'error' || type === 'fail') {
+                showChangePlanMessage(`Card error: ${body && body.message ? body.message : 'Please try again.'}`, 'err');
+                if (sumupContainer) {
+                sumupContainer.style.display = 'none';
+                }
+                resetChangePlanButton();
+            } else if (type === 'cancel') {
+                showChangePlanMessage('Payment cancelled. Please try again when ready.', 'err');
+                if (sumupContainer) {
+                sumupContainer.style.display = 'none';
+                }
+                resetChangePlanButton();
+            }
+            }
+        });
+        } catch (sdkError) {
+        console.error('SumUp SDK error:', sdkError);
+        showChangePlanMessage('Failed to load payment form. Please refresh and try again.', 'err');
+        if (sumupContainer) {
+            sumupContainer.style.display = 'none';
+        }
+        resetChangePlanButton();
+        }
+        return;
+    }
+
+    showChangePlanMessage(data.message || data.error || 'We could not change your plan. Please try again.', 'err');
+    resetChangePlanButton();
+    } catch (error) {
+    console.error('Error changing plan:', error);
+    showChangePlanMessage('We could not change your plan. Please try again or contact support.', 'err');
+    resetChangePlanButton();
+    }
+});
 }
 
 // Handle retry payment and update card for failed renewals
