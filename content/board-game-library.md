@@ -110,12 +110,14 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
 
       const data = await response.json();
 
-      // Map Bunny Database fields to frontend format
+      // Map Bunny Database fields to frontend format.
+      // Names and short descriptions come from regex-extracted XML and can
+      // contain encoded entities, so decode them at the boundary.
       allGames = (data.games || []).map(game => ({
         id: game.id,
-        name: game.name,
+        name: decodeEntities(game.name),
         description: game.description,
-        shortDescription: game.short_description,
+        shortDescription: decodeEntities(game.short_description),
         imageUrl: game.image_url,
         thumbs: game.thumbs || 0,
         postdate: game.post_date
@@ -138,16 +140,38 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
     }
   }
 
-  // Strip raw HTML tags and BBCode, then decode XML entities safely.
-  // Text is always inserted via textContent, so no HTML injection is possible.
+  // Decode HTML/XML entities repeatedly until the text stabilises.
+  // BGG double-encodes some characters (e.g. &amp;mdash;), so a single
+  // pass leaves entities like &mdash; visible in the UI.
+  function decodeEntities(text) {
+    let result = String(text ?? '');
+    for (let i = 0; i < 4; i++) {
+      const ta = document.createElement('textarea');
+      ta.innerHTML = result;
+      const decoded = ta.value;
+      if (decoded === result) break;
+      result = decoded;
+    }
+    return result;
+  }
+
+  // Escape text for safe insertion into innerHTML templates.
+  function escapeHtml(text) {
+    return String(text ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Strip raw HTML tags and BBCode, then decode entities.
+  // Modal text is always inserted via textContent, so no HTML injection is possible.
   function cleanDescription(text) {
     if (!text) return '';
     const stripped = String(text)
       .replace(/<[^>]*>/g, '')
       .replace(/\[\/?[a-zA-Z]+[^\]]*\]/g, '');
-    const ta = document.createElement('textarea');
-    ta.innerHTML = stripped;
-    return ta.value.trim();
+    return decodeEntities(stripped).trim();
   }
 
   function openImageModal(imageUrl, gameName) {
@@ -214,7 +238,7 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
     const imageUrl = game.imageUrl || '/img/default-boardgame.jpg';
     const bggUrl = `https://boardgamegeek.com/boardgame/${game.id}`;
     const displayDescription = game.shortDescription || '';
-    const safeName = game.name.replace(/"/g, '&quot;');
+    const safeName = escapeHtml(game.name);
 
     card.innerHTML = `
       <button type="button" class="game-image-btn" data-image-url="${imageUrl}" data-game-name="${safeName}" title="View full image" style="flex-shrink: 0; width: 150px; height: 150px; background: rgb(var(--color-neutral-100)); border: none; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;">
@@ -228,11 +252,11 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
       </button>
       <div style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
         <h3 class="card-title" style="margin: 0 0 0.5rem;">
-          <button type="button" class="game-name-btn" data-game-id="${game.id}" data-game-name="${safeName}" title="Read description" style="background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left;">${game.name}</button>
+          <button type="button" class="game-name-btn" data-game-id="${game.id}" data-game-name="${safeName}" title="Read description" style="background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left;">${safeName}</button>
         </h3>
         ${displayDescription ? `
           <p class="text-muted" style="margin: 0.5rem 0; font-size: 0.9rem; line-height: 1.5;">
-            ${displayDescription}
+            ${escapeHtml(displayDescription)}
           </p>
         ` : ''}
         <div style="margin-top: auto; padding-top: 1rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
