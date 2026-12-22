@@ -302,19 +302,22 @@ async function syncFromBGG() {
     const BGG_API_TOKEN = process.env.BGG_API_TOKEN;
     if (BGG_API_TOKEN) {
       headers["Authorization"] = `Bearer ${BGG_API_TOKEN}`;
+    } else {
+      console.warn("[BGG SYNC] WARNING: BGG_API_TOKEN is not set. BGG now requires a registered application token for XML API access. Register at https://boardgamegeek.com/applications");
     }
     
     const response = await fetch(BGG_URL, { headers });
 
     if (!response.ok) {
-      throw new Error(`BGG returned ${response.status}`);
+      const bodySnippet = (await response.text()).substring(0, 300);
+      throw new Error(`BGG returned ${response.status} (content-type: ${response.headers.get("content-type")}): ${bodySnippet}`);
     }
 
     const xmlText = await response.text();
     const games = parseGeeklistXML(xmlText);
 
     if (games.length === 0) {
-      throw new Error("No games found in geeklist");
+      throw new Error(`No games found in geeklist. Status: ${response.status}, content-type: ${response.headers.get("content-type")}, server: ${response.headers.get("server")}. Response started with: ${xmlText.substring(0, 300)}`);
     }
     
     console.log(`[BGG SYNC] Parsed ${games.length} games from geeklist`);
@@ -494,7 +497,8 @@ async function fetchBGGDetails(gameId: string) {
       }
       
       if (!response.ok) {
-        throw new Error(`BGG API returned ${response.status}`);
+        const bodySnippet = (await response.text()).substring(0, 200);
+        throw new Error(`BGG API returned ${response.status} for game ${gameId}: ${bodySnippet}`);
       }
       
       const xmlText = await response.text();

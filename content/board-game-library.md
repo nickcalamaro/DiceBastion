@@ -1,24 +1,39 @@
 ---
-title: "Board Game Library"
-description: "Browse our collection of board games available at Dice Bastion. From strategy games to party games, we have something for everyone."
-summary: "Explore Dice Bastion's collection of board games available to play in Gibraltar's tabletop gaming hub."
+title: "Board Games in Gibraltar"
+description: "Play board games in Gibraltar at Dice Bastion. Weekly board game events at Casemates Vaults. Browse our library of strategy, party and family games."
+summary: "Weekly board game events in Gibraltar at Dice Bastion, Casemates Vaults. Browse our board game library."
 layout: "board-game-library"
 images:
   - /img/boardgamelibrary.jpg
 keywords:
-  - board game library
   - board games Gibraltar
+  - Gibraltar board game club
+  - weekly board game events Gibraltar
+  - board game night Gibraltar
+  - play board games Gibraltar
+  - board game library Gibraltar
   - Dice Bastion
-  - tabletop games
+  - tabletop games Gibraltar
   - strategy games
   - party games
   - family games
-  - play board games Gibraltar
 type: "page"
 showHero: false
 showDate: false
 showReadingTime: false
 ---
+
+**Board games in Gibraltar: Dice Bastion hosts weekly board game events at Casemates Vaults.** Whether you're looking for a board game club in Gibraltar, a regular game night, or just a place to play, you're in the right place.
+
+## Play Board Games in Gibraltar
+
+We run regular board game events at **Unit 23a Casemates Vaults, Casemates Square**. Check the [events calendar](/events/) to see what's on and come along. New players are always welcome.
+
+Browse the library below to see what we have, then join us at the next event to play. If you'd like to support us, you can also check out our [membership options](/memberships/) for discounts on events and free venue access.
+
+## Board Game Events in Gibraltar
+
+Beyond our regular game nights, we host board game days and special events throughout the year. Everything is listed on our [events page](/events/).
 
 <style>
 .text-muted {
@@ -31,7 +46,7 @@ showReadingTime: false
 
 <div id="board-game-library" style="max-width: 1200px; margin: 2rem auto; padding: 0 1rem;">
     <p id="library-description" class="text-muted" style="font-size: 1.1rem; max-width: 800px; margin: 0 auto;">
-      Explore our collection of board games available at Dice Bastion Gibraltar.
+      Browse our board game library at Dice Bastion Gibraltar. Every game here is available to play at our weekly events. <a href="/events/" class="link">See upcoming events</a>.
     </p>
     <p id="library-stats" style="margin-top: 1rem; font-size: 0.95rem; color: rgb(var(--color-neutral-500));">
       Loading library...
