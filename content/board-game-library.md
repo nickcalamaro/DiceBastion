@@ -148,11 +148,6 @@ showReadingTime: false
     
     const imageUrl = game.imageUrl || '/img/default-boardgame.jpg';
     
-    // Add Bunny CDN optimization class for thumbnail (only if it's a Bunny URL)
-    const optimizedImageUrl = imageUrl.includes('dicebastion.b-cdn.net') 
-      ? `${imageUrl}?class=thumb`
-      : imageUrl;
-    
     const bggUrl = `https://boardgamegeek.com/boardgame/${game.id}`;
     
     // Use shortDescription from geeklist body (text in curly braces)
@@ -176,11 +171,11 @@ showReadingTime: false
     card.innerHTML = `
       <div style="flex-shrink: 0; width: 150px; height: 150px; background: rgb(var(--color-neutral-100)); border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
         <img 
-          src="${optimizedImageUrl}" 
+          src="${imageUrl}" 
           alt="${game.name}"
           loading="lazy"
           style="width: 100%; height: 100%; object-fit: contain;"
-          onerror="if(!this.dataset.retry){this.dataset.retry='1';this.src=this.src.replace('.png?','.jpg?').replace('.png','.jpg')}else{this.src='/img/default-boardgame.jpg'}"
+          onerror="if(!this.dataset.retry){this.dataset.retry='1';this.src=this.src.replace('.png','.jpg')}else{this.src='/img/default-boardgame.jpg'}"
         />
       </div>
       <div style="flex: 1; display: flex; flex-direction: column;">

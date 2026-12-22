@@ -3,11 +3,13 @@
   "private": true,
   "description": "Dice Bastion site utilities",
   "scripts": {
-    "sync-bgg": "node scripts/sync-bgg-to-bunny.js"
+    "sync-bgg": "node scripts/sync-bgg-to-bunny.js",
+    "resize-images": "node scripts/resize-board-game-images.js"
   },
   "dependencies": {
     "@iamtraction/google-translate": "^2.0.1",
     "dotenv": "^16.4.7",
+    "sharp": "^0.33.5",
     "xml2js": "^0.6.2"
   },
   "devDependencies": {
