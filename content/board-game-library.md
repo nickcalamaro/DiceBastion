@@ -30,6 +30,21 @@ showReadingTime: false
 .dark .text-muted {
   color: rgb(var(--color-neutral-300));
 }
+.game-image-btn {
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.game-image-btn:hover {
+  transform: scale(1.03);
+}
+.game-name-btn {
+  transition: color 0.2s;
+}
+.game-name-btn:hover {
+  color: rgb(var(--color-primary-600));
+}
+.dark .game-name-btn:hover {
+  color: rgb(var(--color-primary-400));
+}
 </style>
 
 ## Play Board Games in Gibraltar
@@ -81,15 +96,14 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
   const sortSelect = document.getElementById('sort-games');
   const libraryStats = document.getElementById('library-stats');
 
+  const API_BASE = 'https://dicebastiongames-9ze9m.bunny.run/api/boardgames';
+
   let allGames = [];
   let filteredGames = [];
 
   async function loadBoardGames() {
     try {
-      // Fetch from Bunny Edge Script API
-      const apiUrl = 'https://dicebastiongames-9ze9m.bunny.run/api/boardgames';
-
-      const response = await fetch(apiUrl);
+      const response = await fetch(API_BASE);
       if (!response.ok) {
         throw new Error(`Failed to fetch: ${response.status}`);
       }
@@ -124,6 +138,72 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
     }
   }
 
+  // Strip raw HTML tags and BBCode, then decode XML entities safely.
+  // Text is always inserted via textContent, so no HTML injection is possible.
+  function cleanDescription(text) {
+    if (!text) return '';
+    const stripped = String(text)
+      .replace(/<[^>]*>/g, '')
+      .replace(/\[\/?[a-zA-Z]+[^\]]*\]/g, '');
+    const ta = document.createElement('textarea');
+    ta.innerHTML = stripped;
+    return ta.value.trim();
+  }
+
+  function openImageModal(imageUrl, gameName) {
+    const modal = new Modal({
+      title: gameName,
+      size: 'lg',
+      content: ''
+    });
+    modal.open();
+
+    const img = document.createElement('img');
+    img.src = imageUrl;
+    img.alt = gameName;
+    img.style.cssText = 'max-width: 100%; max-height: 70vh; width: auto; height: auto; display: block; margin: 0 auto; border-radius: 8px;';
+    modal.getBody().appendChild(img);
+  }
+
+  async function openDescriptionModal(game) {
+    const modal = new Modal({
+      title: game.name,
+      size: 'lg',
+      content: '<p class="text-muted" style="text-align: center; padding: 2rem 0;">Loading description...</p>',
+      footer: '<a href="/bookings/" class="btn btn-primary" style="width: 100%;">Book a table and play</a>'
+    });
+    modal.open();
+
+    // Try the API first (serves cached descriptions, fetches from BGG on demand).
+    // Fall back to local data if the endpoint is unreachable.
+    let text = '';
+    try {
+      const res = await fetch(`${API_BASE}/${game.id}/description`);
+      if (res.ok) {
+        const data = await res.json();
+        text = data.description || data.fallback || '';
+      }
+    } catch (err) {
+      console.warn('Description endpoint unreachable, using local data:', err);
+    }
+    if (!text) {
+      text = game.description || game.shortDescription || '';
+    }
+
+    const cleaned = cleanDescription(text);
+    if (!cleaned) {
+      modal.setContent('<p class="text-muted">No description available for this game yet.</p>');
+      return;
+    }
+
+    // Scrollable description area; the footer button stays visible below it.
+    modal.setContent('');
+    const div = document.createElement('div');
+    div.style.cssText = 'max-height: calc(90vh - 240px); overflow-y: auto; line-height: 1.7; white-space: pre-wrap; padding-right: 0.5rem;';
+    div.textContent = cleaned;
+    modal.getBody().appendChild(div);
+  }
+
   function createGameCard(game) {
     const card = document.createElement('div');
     card.className = 'card';
@@ -132,39 +212,24 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
     card.style.alignItems = 'flex-start';
 
     const imageUrl = game.imageUrl || '/img/default-boardgame.jpg';
-
     const bggUrl = `https://boardgamegeek.com/boardgame/${game.id}`;
-
-    // Use shortDescription from geeklist body (text in curly braces)
     const displayDescription = game.shortDescription || '';
-
-    // Strip HTML tags and BBCode from full description for modal
-    const cleanFullDescription = game.description
-      ? game.description
-          .replace(/<[^>]*>/g, '') // Remove HTML tags
-          .replace(/\[b\]|\[\/b\]/gi, '') // Remove [b] and [/b]
-          .replace(/\[i\]|\[\/i\]/gi, '') // Remove [i] and [/i]
-          .replace(/\[u\]|\[\/u\]/gi, '') // Remove [u] and [/u]
-          .replace(/\[color=[^\]]*\]|\[\/color\]/gi, '') // Remove [color=...] and [/color]
-          .replace(/\[size=[^\]]*\]|\[\/size\]/gi, '') // Remove [size=...] and [/size]
-          .replace(/\[url=[^\]]*\]|\[\/url\]/gi, '') // Remove [url=...] and [/url]
-          .replace(/\[img\]|\[\/img\]/gi, '') // Remove [img] and [/img]
-          .replace(/&[^;]+;/g, ' ') // Remove HTML entities
-          .trim()
-      : '';
+    const safeName = game.name.replace(/"/g, '&quot;');
 
     card.innerHTML = `
-      <div style="flex-shrink: 0; width: 150px; height: 150px; background: rgb(var(--color-neutral-100)); border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+      <button type="button" class="game-image-btn" data-image-url="${imageUrl}" data-game-name="${safeName}" title="View full image" style="flex-shrink: 0; width: 150px; height: 150px; background: rgb(var(--color-neutral-100)); border: none; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;">
         <img
           src="${imageUrl}"
-          alt="${game.name}"
+          alt="${safeName}"
           loading="lazy"
           style="width: 100%; height: 100%; object-fit: contain;"
           onerror="if(!this.dataset.retry){this.dataset.retry='1';this.src=this.src.replace('.png','.jpg')}else{this.src='/img/default-boardgame.jpg'}"
         />
-      </div>
+      </button>
       <div style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
-        <h3 class="card-title" style="margin: 0 0 0.5rem;">${game.name}</h3>
+        <h3 class="card-title" style="margin: 0 0 0.5rem;">
+          <button type="button" class="game-name-btn" data-game-id="${game.id}" data-game-name="${safeName}" title="Read description" style="background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left;">${game.name}</button>
+        </h3>
         ${displayDescription ? `
           <p class="text-muted" style="margin: 0.5rem 0; font-size: 0.9rem; line-height: 1.5;">
             ${displayDescription}
@@ -172,17 +237,15 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
         ` : ''}
         <div style="margin-top: auto; padding-top: 1rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
           ${game.thumbs > 0 ? `<span class="text-muted" style="font-size: 0.85rem;">${game.thumbs} thumbs</span>` : ''}
-          ${cleanFullDescription ? `
-            <button
-              class="read-more-modal-btn link"
-              style="background: none; border: none; padding: 0; font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer;"
-              data-game-id="${game.id}"
-              data-game-name="${game.name.replace(/"/g, '&quot;')}"
-              data-full-description="${cleanFullDescription.replace(/"/g, '&quot;')}"
-            >
-              Read more
-            </button>
-          ` : ''}
+          <button
+            type="button"
+            class="read-more-modal-btn link"
+            data-game-id="${game.id}"
+            data-game-name="${safeName}"
+            style="background: none; border: none; padding: 0; font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer;"
+          >
+            Read more
+          </button>
           <a
             href="${bggUrl}"
             target="_blank"
@@ -249,19 +312,17 @@ Browse our board game library at Dice Bastion Gibraltar. Every game here is avai
   searchInput.addEventListener('input', filterAndSort);
   sortSelect.addEventListener('change', filterAndSort);
 
-  // Handle read more modal button clicks
+  // Handle image and description modal triggers
   gamesGrid.addEventListener('click', (e) => {
-    if (e.target.classList.contains('read-more-modal-btn')) {
-      const button = e.target;
-      const gameName = button.getAttribute('data-game-name');
-      const fullDescription = button.getAttribute('data-full-description');
-
-      const modal = new Modal({
-        title: gameName,
-        content: `<p style="line-height: 1.6; color: rgb(var(--color-neutral-700)); white-space: pre-wrap;">${fullDescription}</p>`,
-        size: 'lg'
-      });
-      modal.open();
+    const imageBtn = e.target.closest('.game-image-btn');
+    if (imageBtn) {
+      openImageModal(imageBtn.dataset.imageUrl, imageBtn.dataset.gameName);
+      return;
+    }
+    const descTrigger = e.target.closest('.game-name-btn, .read-more-modal-btn');
+    if (descTrigger) {
+      const game = allGames.find(g => String(g.id) === String(descTrigger.dataset.gameId));
+      if (game) openDescriptionModal(game);
     }
   });
 

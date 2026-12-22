@@ -4680,6 +4680,11 @@ BunnySDK.net.http.serve(async (request) => {
       const id = path.split("/").pop();
       return await getBoardGame(id);
     }
+    if (path.match(/^\/api\/boardgames\/\d+\/description$/) && request.method === "GET") {
+      const parts = path.split("/");
+      const id = parts[parts.length - 2];
+      return await getBoardGameDescription(id);
+    }
     if (path === "/api/boardgames" && request.method === "POST") {
       if (!requireAuth(request)) {
         return jsonResponse({ error: "Unauthorized" }, 401);
@@ -4752,6 +4757,35 @@ async function getBoardGame(id) {
   } catch (error) {
     console.error(`Error fetching board game ${id}:`, error);
     return jsonResponse({ error: "Failed to fetch board game" }, 500);
+  }
+}
+async function getBoardGameDescription(id) {
+  try {
+    const result = await client.execute({
+      sql: "SELECT name, description, short_description FROM board_games WHERE id = ?",
+      args: [id]
+    });
+    if (result.rows.length === 0) {
+      return jsonResponse({ error: "Board game not found" }, 404);
+    }
+    const game = result.rows[0];
+    if (game.description) {
+      return jsonResponse({ description: game.description, source: "cache" });
+    }
+    console.log(`[BGG] Fetching description for ${game.name} (ID: ${id})...`);
+    const details = await fetchBGGDetails(id);
+    if (details?.description) {
+      await client.execute({
+        sql: "UPDATE board_games SET description = ? WHERE id = ?",
+        args: [details.description, id]
+      });
+      console.log(`[BGG] Cached description for ${game.name}`);
+      return jsonResponse({ description: details.description, source: "bgg" });
+    }
+    return jsonResponse({ description: null, fallback: game.short_description || null });
+  } catch (error) {
+    console.error(`Error fetching description for game ${id}:`, error);
+    return jsonResponse({ error: "Failed to fetch description" }, 500);
   }
 }
 async function createBoardGame(request) {

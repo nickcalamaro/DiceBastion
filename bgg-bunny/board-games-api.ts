@@ -53,6 +53,13 @@ BunnySDK.net.http.serve(async (request: Request) => {
       return await getBoardGame(id!);
     }
 
+    // GET /api/boardgames/:id/description - Get long description (fetches from BGG on first request, then served from cache)
+    if (path.match(/^\/api\/boardgames\/\d+\/description$/) && request.method === "GET") {
+      const parts = path.split("/");
+      const id = parts[parts.length - 2];
+      return await getBoardGameDescription(id!);
+    }
+
     // POST /api/boardgames - Create new board game (requires auth)
     if (path === "/api/boardgames" && request.method === "POST") {
       if (!requireAuth(request)) {
@@ -144,6 +151,50 @@ async function getBoardGame(id: string) {
   } catch (error) {
     console.error(`Error fetching board game ${id}:`, error);
     return jsonResponse({ error: "Failed to fetch board game" }, 500);
+  }
+}
+
+/**
+ * Get the long description for a game. If not yet cached in the database,
+ * fetch it from the BGG XML API and store it for subsequent requests.
+ * Falls back to the short description when BGG has nothing.
+ */
+async function getBoardGameDescription(id: string) {
+  try {
+    const result = await client.execute({
+      sql: "SELECT name, description, short_description FROM board_games WHERE id = ?",
+      args: [id],
+    });
+
+    if (result.rows.length === 0) {
+      return jsonResponse({ error: "Board game not found" }, 404);
+    }
+
+    const game = result.rows[0];
+
+    // Serve from cache if we already have a description
+    if (game.description) {
+      return jsonResponse({ description: game.description, source: "cache" });
+    }
+
+    // Not cached yet - fetch from BGG and store for next time
+    console.log(`[BGG] Fetching description for ${game.name} (ID: ${id})...`);
+    const details = await fetchBGGDetails(id);
+
+    if (details?.description) {
+      await client.execute({
+        sql: "UPDATE board_games SET description = ? WHERE id = ?",
+        args: [details.description, id],
+      });
+      console.log(`[BGG] Cached description for ${game.name}`);
+      return jsonResponse({ description: details.description, source: "bgg" });
+    }
+
+    // BGG has no description for this game - fall back to the short description
+    return jsonResponse({ description: null, fallback: game.short_description || null });
+  } catch (error) {
+    console.error(`Error fetching description for game ${id}:`, error);
+    return jsonResponse({ error: "Failed to fetch description" }, 500);
   }
 }
 
