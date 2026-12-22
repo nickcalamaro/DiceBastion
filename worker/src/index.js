@@ -1865,8 +1865,33 @@ async function processMembershipRenewal(db, membership, env) {
   // inspect the transactions[] array for SumUp recurring-charge responses
   // that carry top-level PENDING but a successful transaction inside.
   if (!payment || !isCheckoutPaid(payment)) {
-    const statusErr = new Error(`Payment not successful: ${payment?.status || 'UNKNOWN'}`)
+    // Build decline details from the payment object so handleRenewalFailure
+    // can detect token errors and store SumUp references.
+    const txs = Array.isArray(payment?.transactions) ? payment.transactions : []
+    const failedTxs = txs.filter((t) => t?.status === 'FAILED')
+    const declineParts = failedTxs.map((t) =>
+      [t.result_code ?? t.resultCode, t.response_code ?? t.responseCode, t.error_code ?? t.errorCode, t.error_message ?? t.errorMessage]
+        .filter(Boolean).join(': ')
+    ).filter(Boolean)
+    const statusErr = new Error(
+      `Payment not successful: ${payment?.status || 'UNKNOWN'}${declineParts.length > 0 ? ` (${declineParts.join('; ')})` : ''}`
+    )
     statusErr.status = 402
+    statusErr.declineDetails = {
+      declineReason: declineParts.join('; ') || null,
+      checkoutId: payment?.id || null,
+      transactionCodes: txs.map((t) => t.transaction_code).filter(Boolean),
+      transactionResults: failedTxs.map((t) => ({
+        id: t.id || null,
+        status: t.status || null,
+        transactionCode: t.transaction_code || null,
+        resultCode: t.result_code ?? t.resultCode ?? null,
+        responseCode: t.response_code ?? t.responseCode ?? null,
+        authCode: t.auth_code ?? t.authCode ?? null,
+        errorCode: t.error_code ?? t.errorCode ?? null,
+        errorMessage: t.error_message ?? t.errorMessage ?? null
+      }))
+    }
     return await handleRenewalFailure(db, env, membership, instrument, amount, currency, statusErr, orderRef)
   }
 
@@ -1949,11 +1974,44 @@ async function handleRenewalFailure(db, env, membership, instrument, amount, cur
   const currentAttempts = (membership.renewal_attempts || 0) + 1
   const errorMessage = String(error.message || error)
 
-  // Check if error is due to invalid/expired token
-  const isTokenError = errorMessage.toLowerCase().includes('invalid') || 
-                       errorMessage.toLowerCase().includes('expired') ||
-                       errorMessage.toLowerCase().includes('token') ||
-                       errorMessage.toLowerCase().includes('card')
+  // Extract structured decline details from the payments worker error (if available).
+  // These carry the actual SumUp decline codes (result_code, response_code, error_code).
+  const declineDetails = error?.declineDetails || null
+  const checkoutId = declineDetails?.checkoutId || null
+  const transactionCodes = declineDetails?.transactionCodes || []
+  const sumupTransactionCode = transactionCodes.length > 0 ? transactionCodes[0] : null
+
+  // Determine if this is a card/token error that will never succeed on retry.
+  // Check structured decline codes first, then fall back to message keyword matching.
+  const TOKEN_ERROR_CODES = new Set([
+    'EXPIRED_CARD', 'INVALID_CARD', 'CARD_EXPIRED', 'INVALID_TOKEN',
+    'TOKEN_EXPIRED', 'TOKEN_INVALID', 'CARD_DECLINED', 'DO_NOT_HONOR',
+    'LOST_CARD', 'STOLEN_CARD', 'RESTRICTED_CARD', 'CARD_NOT_ACTIVE'
+  ])
+  let isTokenError = false
+  if (declineDetails?.transactionResults?.length > 0) {
+    for (const tx of declineDetails.transactionResults) {
+      const codes = [tx.resultCode, tx.responseCode, tx.errorCode].filter(Boolean)
+      if (codes.some(c => TOKEN_ERROR_CODES.has(String(c).toUpperCase()))) {
+        isTokenError = true
+        break
+      }
+      // Also check error messages for card-specific decline text
+      const errMsg = String(tx.errorMessage || '').toLowerCase()
+      if (errMsg.includes('expired') || errMsg.includes('invalid card') || 
+          errMsg.includes('card declined') || errMsg.includes('do not honor')) {
+        isTokenError = true
+        break
+      }
+    }
+  }
+  // Fallback: keyword match on the error message (legacy behaviour)
+  if (!isTokenError) {
+    isTokenError = errorMessage.toLowerCase().includes('invalid') || 
+                   errorMessage.toLowerCase().includes('expired') ||
+                   errorMessage.toLowerCase().includes('token') ||
+                   errorMessage.toLowerCase().includes('card')
+  }
 
   // Log the error
   await db.prepare('UPDATE memberships SET renewal_failed_at = ?, renewal_attempts = ? WHERE id = ?')
@@ -1963,14 +2021,16 @@ async function handleRenewalFailure(db, env, membership, instrument, amount, cur
 
   // Record the declined attempt as a transaction so the failure email always
   // corresponds to a real payment attempt in the transactions table.
+  // Store checkout_id and sumup_transaction_code so the decline can be looked up in SumUp.
   try {
     const failOrderRef = orderRef || `RENEWAL-FAIL-${membership.id}-${crypto.randomUUID()}`
     const txUser = await db.prepare('SELECT email, name FROM users WHERE user_id = ?').bind(userId).first()
     await db.prepare(`
       INSERT INTO transactions (transaction_type, reference_id, user_id, email, name, order_ref,
-                                amount, currency, payment_status)
-      VALUES ('renewal', ?, ?, ?, ?, ?, ?, ?, 'FAILED')
-    `).bind(membership.id, userId, txUser?.email || null, txUser?.name || null, failOrderRef, String(amount), currency).run()
+                                checkout_id, sumup_transaction_code, amount, currency, payment_status)
+      VALUES ('renewal', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FAILED')
+    `).bind(membership.id, userId, txUser?.email || null, txUser?.name || null, failOrderRef,
+            checkoutId, sumupTransactionCode, String(amount), currency).run()
   } catch (e) {
     console.error(`[renewal] Failed to record FAILED transaction for membership ${membership.id}:`, e)
   }
@@ -13924,8 +13984,31 @@ async function processAutoRenewals(env) {
           }
 
           if (!payment || !isCheckoutPaid(payment)) {
-            const statusErr = new Error(`Trial charge not successful: ${payment?.status || 'UNKNOWN'}`)
+            const txs = Array.isArray(payment?.transactions) ? payment.transactions : []
+            const failedTxs = txs.filter((t) => t?.status === 'FAILED')
+            const declineParts = failedTxs.map((t) =>
+              [t.result_code ?? t.resultCode, t.response_code ?? t.responseCode, t.error_code ?? t.errorCode, t.error_message ?? t.errorMessage]
+                .filter(Boolean).join(': ')
+            ).filter(Boolean)
+            const statusErr = new Error(
+              `Trial charge not successful: ${payment?.status || 'UNKNOWN'}${declineParts.length > 0 ? ` (${declineParts.join('; ')})` : ''}`
+            )
             statusErr.status = 402
+            statusErr.declineDetails = {
+              declineReason: declineParts.join('; ') || null,
+              checkoutId: payment?.id || null,
+              transactionCodes: txs.map((t) => t.transaction_code).filter(Boolean),
+              transactionResults: failedTxs.map((t) => ({
+                id: t.id || null,
+                status: t.status || null,
+                transactionCode: t.transaction_code || null,
+                resultCode: t.result_code ?? t.resultCode ?? null,
+                responseCode: t.response_code ?? t.responseCode ?? null,
+                authCode: t.auth_code ?? t.authCode ?? null,
+                errorCode: t.error_code ?? t.errorCode ?? null,
+                errorMessage: t.error_message ?? t.errorMessage ?? null
+              }))
+            }
             await handleRenewalFailure(env.DB, env, trial, instrument, amount, currency, statusErr, orderRef)
             trialChargesFailed++
             continue

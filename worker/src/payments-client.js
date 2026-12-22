@@ -6,16 +6,63 @@
  */
 
 /**
+ * Extract a human-readable decline reason from a payments worker 402 error body.
+ * The payments worker returns { error, decline_reason, checkout_id, transaction_codes, payment }
+ * where payment.transactions[] carries per-transaction decline codes from SumUp.
+ */
+function extractDeclineDetails(body) {
+	if (!body || typeof body !== 'object') return null
+	const details = {
+		declineReason: body.decline_reason || null,
+		checkoutId: body.checkout_id || null,
+		transactionCodes: Array.isArray(body.transaction_codes) ? body.transaction_codes : [],
+		transactionResults: []
+	}
+	const payment = body.payment
+	if (payment && Array.isArray(payment.transactions)) {
+		for (const t of payment.transactions) {
+			if (!t || t.status === 'SUCCESSFUL' || t.status === 'PAID') continue
+			details.transactionResults.push({
+				id: t.id || null,
+				status: t.status || null,
+				transactionCode: t.transaction_code || null,
+				resultCode: t.result_code ?? t.resultCode ?? null,
+				responseCode: t.response_code ?? t.responseCode ?? null,
+				authCode: t.auth_code ?? t.authCode ?? null,
+				errorCode: t.error_code ?? t.errorCode ?? null,
+				errorMessage: t.error_message ?? t.errorMessage ?? null
+			})
+		}
+	}
+	return details
+}
+
+/**
  * Build an Error that preserves the payments worker's HTTP status and parsed body.
  * Callers use `.status` to tell a genuine gateway decline (402 "Payment not
  * successful") apart from a system/transport error (5xx, network, token/customer/
  * checkout creation failures) where no charge ever reached the card.
+ * For 402 declines, `.declineDetails` carries the parsed SumUp decline codes.
  */
 function paymentsWorkerError(message, status, body) {
 	const err = new Error(message)
 	err.status = status
 	if (body !== undefined) err.body = body
 	err.isPaymentsWorkerError = true
+	if (status === 402 && body) {
+		err.declineDetails = extractDeclineDetails(body)
+		// Enrich the message with the actual decline reason so it surfaces in logs,
+		// renewal_log, and customer-facing failure emails.
+		if (err.declineDetails) {
+			const parts = []
+			if (err.declineDetails.declineReason) parts.push(err.declineDetails.declineReason)
+			for (const tx of err.declineDetails.transactionResults) {
+				const codes = [tx.resultCode, tx.responseCode, tx.errorCode, tx.errorMessage].filter(Boolean).join(': ')
+				if (codes) parts.push(codes)
+			}
+			if (parts.length > 0) err.message = `${message} (${parts.join('; ')})`
+		}
+	}
 	return err
 }
 

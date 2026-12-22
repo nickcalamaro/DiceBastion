@@ -863,15 +863,44 @@ app.post('/internal/charge', async (c) => {
 		})
 
 		if (!isCheckoutPaid(payment)) {
+			const txs = (payment.transactions || []) as any[]
+			const failedTx = txs.filter((t: any) => t?.status === 'FAILED')
+			const failedDetails = failedTx.map((t: any) => ({
+				id: t.id,
+				status: t.status,
+				transaction_code: t.transaction_code ?? null,
+				result_code: t.result_code ?? t.resultCode ?? null,
+				response_code: t.response_code ?? t.responseCode ?? null,
+				auth_code: t.auth_code ?? t.authCode ?? null,
+				error_code: t.error_code ?? t.errorCode ?? null,
+				error_message: t.error_message ?? t.errorMessage ?? null
+			}))
 			console.error('Recurring charge not paid:', {
 				checkoutId: checkout.id,
 				orderRef,
 				status: payment.status,
-				txStatuses: payment.transactions?.map((t: any) => t.status) || []
+				txStatuses: txs.map((t: any) => t.status),
+				failedTxDetails: failedDetails
 			})
+			// Dump full raw detail so decline reasons are captured in worker logs.
+			console.error('[Charge] NON-PAID full detail:', JSON.stringify({
+				checkoutId: checkout.id,
+				orderRef,
+				status: payment.status,
+				status_reason: payment.status_reason ?? payment.statusReason ?? null,
+				transactions: txs
+			}))
+			// Build a descriptive error message from the decline details.
+			const declineReason = failedDetails
+				.map((d: any) => [d.result_code, d.response_code, d.error_code, d.error_message].filter(Boolean).join(': '))
+				.filter(Boolean)
+				.join('; ')
 			return c.json({
-				error: 'Payment not successful',
+				error: declineReason || 'Payment not successful',
 				status: payment.status || 'UNKNOWN',
+				decline_reason: declineReason || null,
+				checkout_id: checkout.id,
+				transaction_codes: txs.map((t: any) => t.transaction_code).filter(Boolean),
 				payment
 			}, 402)
 		}
