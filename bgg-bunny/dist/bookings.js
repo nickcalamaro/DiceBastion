@@ -5,11 +5,7 @@ var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __commonJS = (cb, mod) => function __require() {
-  try {
-    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
-  } catch (e) {
-    throw mod = 0, e;
-  }
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -4668,7 +4664,7 @@ var client = createClient({
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Session-Token"
 };
 var BOOKING_TZ = "Europe/Gibraltar";
 var SAME_DAY_MEMBER_REQUIRED_MESSAGE = "Same-day bookings are for club members. Please log in or register, then take out a membership to book a table for today.";
@@ -4698,7 +4694,8 @@ var VALID_WEEKDAYS = /* @__PURE__ */ new Set([
   "Saturday"
 ]);
 function parseDayHourRules(raw) {
-  if (raw == null || raw === "") return [];
+  if (raw == null || raw === "")
+    return [];
   let parsed = raw;
   if (typeof raw === "string") {
     try {
@@ -4708,13 +4705,16 @@ function parseDayHourRules(raw) {
       return [];
     }
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed))
+    return [];
   const rules = [];
   for (const item of parsed) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object")
+      continue;
     const record = item;
     const days = Array.isArray(record.days) ? record.days.filter((d) => typeof d === "string" && VALID_WEEKDAYS.has(d)) : [];
-    if (!days.length) continue;
+    if (!days.length)
+      continue;
     const rule = { days };
     if (record.start_hour != null) {
       const hour = Number(record.start_hour);
@@ -4742,7 +4742,8 @@ function getEffectiveHoursForDate(dateStr, globalStart, globalEnd, rules) {
   let startHour = globalStart;
   let endHour = globalEnd;
   for (const rule of rules) {
-    if (!rule.days.includes(weekday)) continue;
+    if (!rule.days.includes(weekday))
+      continue;
     if (rule.start_hour != null) {
       startHour = Math.max(startHour, rule.start_hour);
     }
@@ -4794,6 +4795,39 @@ async function checkActiveMembership(email) {
   }
   return false;
 }
+var SUPER_ADMIN_USER_ID = 1;
+var SUPER_ADMIN_EMAIL = "ncalamaro@gmail.com";
+var EVENT_BLOCK_REASON_PREFIX = "Event #";
+function getRequestSessionToken(request) {
+  const auth = request.headers.get("Authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    return auth.slice(7).trim();
+  }
+  return (request.headers.get("X-Session-Token") || "").trim();
+}
+async function verifyAdminSession(token) {
+  if (!token)
+    return null;
+  for (const workerUrl of workerApiCandidates()) {
+    try {
+      const res = await fetch(`${workerUrl}/admin/verify`, {
+        headers: { "X-Session-Token": token, Accept: "application/json" }
+      });
+      if (!res.ok)
+        continue;
+      const data = await res.json();
+      if (data.user && data.user.id != null) {
+        return { id: Number(data.user.id), email: String(data.user.email || "") };
+      }
+    } catch (error) {
+      console.error(`Admin session verify via ${workerUrl} failed:`, error);
+    }
+  }
+  return null;
+}
+function isSuperAdmin(user) {
+  return user.id === SUPER_ADMIN_USER_ID || user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+}
 function validateBookingAdvance(params) {
   const { dateStr: todayStr, minutesSinceMidnight } = getGibraltarNow();
   if (params.bookingDate < todayStr) {
@@ -4822,9 +4856,11 @@ function validateBookingAdvance(params) {
   return { ok: true };
 }
 function isCheckoutPaid(payment) {
-  if (!payment) return false;
+  if (!payment)
+    return false;
   const status = payment.status;
-  if (status === "PAID" || status === "SUCCESSFUL") return true;
+  if (status === "PAID" || status === "SUCCESSFUL")
+    return true;
   const transactions = payment.transactions;
   if (Array.isArray(transactions)) {
     return transactions.some(
@@ -4864,7 +4900,8 @@ async function fetchPaymentByReference(orderRef) {
     { method: "GET" }
   );
   const data = await res.json();
-  if (res.status === 404) return null;
+  if (res.status === 404)
+    return null;
   if (!res.ok) {
     throw new Error(String(data.error || "Failed to fetch payment"));
   }
@@ -4875,7 +4912,8 @@ async function getTableTypePrices(tableTypeId) {
     sql: "SELECT member_price, non_member_price FROM booking_table_types WHERE id = ? AND active = 1",
     args: [tableTypeId]
   });
-  if (result.rows.length === 0) return null;
+  if (result.rows.length === 0)
+    return null;
   const row = result.rows[0];
   return {
     member_price: Number(row.member_price),
@@ -4897,7 +4935,8 @@ async function memberHasUsedBenefitInSlot(userEmail, bookingDate, startTime, end
 }
 async function resolveBookingPricing(tableTypeId, userEmail, bookingDate, startTime, endTime) {
   const prices = await getTableTypePrices(tableTypeId);
-  if (!prices) return null;
+  if (!prices)
+    return null;
   const isMember = userEmail ? await checkActiveMembership(userEmail) : false;
   if (!isMember) {
     return { amount: prices.non_member_price, usesMemberBenefit: false };
@@ -5155,7 +5194,7 @@ BunnySDK.net.http.serve(async (request) => {
     }
     if (path.match(/^\/api\/bookings\/blocks\/\d+$/) && request.method === "DELETE") {
       const blockId = parseInt(path.split("/")[4]);
-      return await deleteTimeBlock(blockId);
+      return await deleteTimeBlock(request, blockId);
     }
     if (path === "/api/bookings/config" && request.method === "GET") {
       return await getBookingConfig();
@@ -5939,15 +5978,28 @@ async function createTimeBlock(request) {
     return jsonResponse({ error: "Failed to create time block" }, 500);
   }
 }
-async function deleteTimeBlock(blockId) {
+async function deleteTimeBlock(request, blockId) {
   try {
-    const result = await client.execute({
+    const admin = await verifyAdminSession(getRequestSessionToken(request));
+    if (!admin) {
+      return jsonResponse({ error: "Admin authentication required" }, 401);
+    }
+    const existing = await client.execute({
+      sql: "SELECT reason FROM booking_blocks WHERE id = ?",
+      args: [blockId]
+    });
+    if (existing.rows.length === 0) {
+      return jsonResponse({ error: "Block not found" }, 404);
+    }
+    const reason = String(existing.rows[0].reason ?? "");
+    const isEventBlock = reason.startsWith(EVENT_BLOCK_REASON_PREFIX);
+    if (!isEventBlock && !isSuperAdmin(admin)) {
+      return jsonResponse({ error: "Only the super-admin can delete this time block" }, 403);
+    }
+    await client.execute({
       sql: "DELETE FROM booking_blocks WHERE id = ?",
       args: [blockId]
     });
-    if (result.rowsAffected === 0) {
-      return jsonResponse({ error: "Block not found" }, 404);
-    }
     return jsonResponse({
       success: true,
       message: "Time block deleted successfully"

@@ -33,7 +33,7 @@ const client = createClient({
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Session-Token",
 };
 
 const BOOKING_TZ = "Europe/Gibraltar";
@@ -206,6 +206,52 @@ async function checkActiveMembership(email: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+const SUPER_ADMIN_USER_ID = 1;
+const SUPER_ADMIN_EMAIL = "ncalamaro@gmail.com";
+/** Blocks created from the event editor carry this reason prefix (see admin event sync). */
+const EVENT_BLOCK_REASON_PREFIX = "Event #";
+
+type VerifiedAdmin = { id: number; email: string };
+
+function getRequestSessionToken(request: Request): string {
+  const auth = request.headers.get("Authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    return auth.slice(7).trim();
+  }
+  return (request.headers.get("X-Session-Token") || "").trim();
+}
+
+/**
+ * Verify an admin session token against the main worker (/admin/verify, which
+ * requires is_admin = 1). Returns the admin user, or null when the token is
+ * missing, expired, or belongs to a non-admin.
+ */
+async function verifyAdminSession(token: string): Promise<VerifiedAdmin | null> {
+  if (!token) return null;
+  for (const workerUrl of workerApiCandidates()) {
+    try {
+      const res = await fetch(`${workerUrl}/admin/verify`, {
+        headers: { "X-Session-Token": token, Accept: "application/json" },
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { user?: { id?: number; email?: string } };
+      if (data.user && data.user.id != null) {
+        return { id: Number(data.user.id), email: String(data.user.email || "") };
+      }
+    } catch (error) {
+      console.error(`Admin session verify via ${workerUrl} failed:`, error);
+    }
+  }
+  return null;
+}
+
+function isSuperAdmin(user: VerifiedAdmin): boolean {
+  return (
+    user.id === SUPER_ADMIN_USER_ID ||
+    user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL
+  );
 }
 
 function validateBookingAdvance(params: {
@@ -718,10 +764,12 @@ BunnySDK.net.http.serve(async (request: Request) => {
       return await createTimeBlock(request);
     }
 
-    // DELETE /api/bookings/blocks/:id - Delete a time block (admin only)
+    // DELETE /api/bookings/blocks/:id - Delete a time block.
+    // Manual blocks: super-admin only. Event blocks ("Event #..." reason): any
+    // verified admin, because saving an event re-syncs its booking blocks.
     if (path.match(/^\/api\/bookings\/blocks\/\d+$/) && request.method === "DELETE") {
       const blockId = parseInt(path.split("/")[4]);
-      return await deleteTimeBlock(blockId);
+      return await deleteTimeBlock(request, blockId);
     }
 
     // GET /api/bookings/config - Booking schedule settings (admin)
@@ -1723,20 +1771,38 @@ async function createTimeBlock(request: Request) {
 }
 
 /**
- * Delete a time block
+ * Delete a time block.
+ * Manual blocks can only be deleted by the super-admin (user_id 1 / ncalamaro@gmail.com).
+ * Blocks created for events (reason starts with "Event #") can be deleted by any
+ * verified admin, because saving an event re-syncs its booking blocks.
  */
-async function deleteTimeBlock(blockId: number) {
+async function deleteTimeBlock(request: Request, blockId: number) {
   try {
-    const result = await client.execute({
+    const admin = await verifyAdminSession(getRequestSessionToken(request));
+    if (!admin) {
+      return jsonResponse({ error: "Admin authentication required" }, 401);
+    }
+
+    const existing = await client.execute({
+      sql: "SELECT reason FROM booking_blocks WHERE id = ?",
+      args: [blockId],
+    });
+    if (existing.rows.length === 0) {
+      return jsonResponse({ error: "Block not found" }, 404);
+    }
+
+    const reason = String(existing.rows[0].reason ?? "");
+    const isEventBlock = reason.startsWith(EVENT_BLOCK_REASON_PREFIX);
+    if (!isEventBlock && !isSuperAdmin(admin)) {
+      return jsonResponse({ error: "Only the super-admin can delete this time block" }, 403);
+    }
+
+    await client.execute({
       sql: "DELETE FROM booking_blocks WHERE id = ?",
       args: [blockId],
     });
 
-    if (result.rowsAffected === 0) {
-      return jsonResponse({ error: "Block not found" }, 404);
-    }
-
-    return jsonResponse({ 
+    return jsonResponse({
       success: true,
       message: "Time block deleted successfully"
     });

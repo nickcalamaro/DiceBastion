@@ -3307,7 +3307,10 @@ async function createBookingTimeBlock(blockData) {
 }
 
 async function deleteBookingTimeBlock(blockId) {
-  await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, { method: 'DELETE' });
+  // Event sync deletes "Event #..." blocks; the edge script allows any verified
+  // admin to delete those, so send the session token for verification.
+  const headers = sessionToken ? { 'Authorization': 'Bearer ' + sessionToken } : {};
+  await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, { method: 'DELETE', headers });
 }
 
 async function deleteBookingBlocksForEvent(eventId) {
@@ -3920,6 +3923,16 @@ let accountsReportRows = [];
 function isAccountsOwnerClient() {
   const email = (currentUser && currentUser.email ? currentUser.email : '').trim().toLowerCase();
   return email === ACCOUNTS_OWNER_EMAIL;
+}
+
+const SUPER_ADMIN_USER_ID = 1;
+
+// Super-admin: user_id 1 / ncalamaro@gmail.com. Gates booking-block deletion
+// in the bookings tool (enforced server-side by the bookings edge script).
+function isSuperAdminClient() {
+  if (!currentUser) return false;
+  const email = (currentUser.email || '').trim().toLowerCase();
+  return Number(currentUser.id) === SUPER_ADMIN_USER_ID || email === ACCOUNTS_OWNER_EMAIL;
 }
 
 function revealAccountsTabIfOwner() {
@@ -7108,13 +7121,17 @@ function buildScheduleBookingItems(bookings) {
 }
 
 function buildScheduleBlockItems(blocks) {
+  const canDeleteBlocks = isSuperAdminClient();
   return (blocks || [])
     .filter(isUpcomingTimeBlock)
     .map(block => {
       const when = adminParseDateTime(block.block_date, block.start_time);
       const title = adminEscapeHtml(block.reason || 'Time blocked');
       const meta = adminEscapeHtml(block.start_time) + ' – ' + adminEscapeHtml(block.end_time);
-      return { when, html: adminScheduleRow({ type: 'block', when, title, meta }) };
+      const actionsHtml = canDeleteBlocks
+        ? '<button type="button" class="btn btn-secondary btn-sm" onclick="deleteTimeBlock(' + Number(block.id) + ')">Delete</button>'
+        : '';
+      return { when, html: adminScheduleRow({ type: 'block', when, title, meta, actionsHtml }) };
     });
 }
 
@@ -7205,20 +7222,28 @@ async function loadTimeBlocks() {
 }
 
 async function deleteTimeBlock(blockId) {
+  if (!isSuperAdminClient()) {
+    alert('Only the super-admin can delete time blocks.');
+    return;
+  }
   if (!confirm('Delete this time block?')) return;
-  
+
   try {
     const response = await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: { 'Authorization': 'Bearer ' + sessionToken }
     });
-    
+
     if (response.ok) {
       await loadTimeBlocks();
       await loadCalendarWeek();
+    } else {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to delete time block');
     }
   } catch (err) {
     console.error('Error deleting block:', err);
-    alert('Failed to delete time block');
+    alert('Failed to delete time block: ' + String(err.message || err));
   }
 }
 
@@ -7316,6 +7341,7 @@ async function loadCalendarWeek() {
       days.push({ date, dateStr, bookings: dayBookings, blocks: dayBlocks });
     }
     
+    const canDeleteBlocks = isSuperAdminClient();
     calendarGrid.innerHTML = days.map(day => {
       const isToday = day.date.toDateString() === new Date().toDateString();
       
@@ -7333,6 +7359,7 @@ async function loadCalendarWeek() {
                 ${block.start_time} – ${block.end_time}
               </div>
               ${block.reason ? `<div style="font-size: 0.875rem; color: rgb(var(--color-neutral-600));">${block.reason}</div>` : ''}
+              ${canDeleteBlocks ? `<button type="button" class="btn btn-secondary btn-sm" style="margin-top: 0.5rem;" onclick="deleteTimeBlock(${Number(block.id)})">Delete block</button>` : ''}
             </div>
           `).join('') : ''}
           
