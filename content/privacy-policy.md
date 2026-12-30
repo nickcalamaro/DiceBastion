@@ -36,7 +36,7 @@ herostyle: "background"
   }
 </style>
 
-<div class="policy-updated">Last updated: 2025-10-27</div>
+<div class="policy-updated">Last updated: 2026-12-30</div>
 <div class="policy-wrap">
 
 ## Introduction
@@ -53,15 +53,17 @@ Dice Bastion ("we", "us", "our") respects your privacy. This policy explains wha
 - To manage membership status and benefits
 - To communicate important updates about your membership
 - To improve our services and website
+- To invite you to review your shop purchase through Google Customer Reviews (optional)
 
 ## Legal basis
 - Contract: to process your membership purchase and provide benefits
 - Legitimate interests: to run and protect our club
-- Consent: where required (e.g., marketing communications)
+- Consent: where required (e.g., marketing communications, the optional Google Customer Reviews survey)
 
 ## Sharing your data
 - Payment processing: SumUp (card data handled by SumUp, not stored by us)
 - Service providers: hosting and infrastructure (e.g., Cloudflare) strictly to provide our services
+- Reviews programme: Google (order number, email address, delivery country and estimated delivery date, so you can opt in to Google Customer Reviews. See "Google Customer Reviews" below)
 We do not sell your personal data.
 
 ## International transfers
@@ -115,6 +117,11 @@ You can control cookies through:
 ## Payments via SumUp
 We use SumUp to process payments. Card details are collected and processed by SumUp. We receive status updates and references (e.g., checkout_id) from SumUp to activate your membership.
 Learn more: https://www.sumup.com/en-gb/privacy/
+
+## Google Customer Reviews
+After you place an order in our shop, we share your order number, email address, delivery country and estimated delivery date with Google. This allows Google to show you an optional invitation to join Google Customer Reviews. If you opt in, Google may email you a short survey about your experience a few days after your estimated delivery date. Taking part is your choice, and your survey answers are handled by Google under its own privacy policy.
+Our shop and main website pages also display the Google store widget, which shows our store rating. Google collects aggregated data about how visitors interact with the widget, such as views and clicks.
+Learn more: https://policies.google.com/privacy
 
 ## Children
 Our services are intended for users over 14 years of age. If you believe a child has provided us personal data, contact us to remove it.

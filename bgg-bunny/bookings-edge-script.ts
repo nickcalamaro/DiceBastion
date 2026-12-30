@@ -254,6 +254,15 @@ function isSuperAdmin(user: VerifiedAdmin): boolean {
   );
 }
 
+/**
+ * Verify the request carries a valid admin session. Returns the admin user,
+ * or a 401 Response that the route must return immediately.
+ */
+async function adminGate(request: Request): Promise<VerifiedAdmin | Response> {
+  const admin = await verifyAdminSession(getRequestSessionToken(request));
+  return admin ?? jsonResponse({ error: "Admin authentication required" }, 401);
+}
+
 function validateBookingAdvance(params: {
   bookingDate: string;
   startTime: string;
@@ -741,26 +750,34 @@ BunnySDK.net.http.serve(async (request: Request) => {
       return await getUserBookings(email);
     }
 
-    // GET /api/bookings/all - Get all bookings (admin endpoint)
+    // GET /api/bookings/all - Get all bookings (admin only)
     if (path === "/api/bookings/all" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       return await getAllBookings();
     }
 
     // GET /api/bookings/recent?days=30&limit=100 - Recently created bookings (admin activity feed)
     if (path === "/api/bookings/recent" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       const url = new URL(request.url);
       const days = Math.min(Math.max(parseInt(url.searchParams.get("days") || "30", 10) || 30, 1), 90);
       const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "100", 10) || 100, 1), 200);
       return await getRecentBookings(days, limit);
     }
 
-    // GET /api/bookings/blocks - Get all booking blocks
+    // GET /api/bookings/blocks - Get all booking blocks (admin only)
     if (path === "/api/bookings/blocks" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       return await getBlockedTimes();
     }
 
     // POST /api/bookings/blocks - Create a new time block (admin only)
     if (path === "/api/bookings/blocks" && request.method === "POST") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       return await createTimeBlock(request);
     }
 
@@ -772,13 +789,17 @@ BunnySDK.net.http.serve(async (request: Request) => {
       return await deleteTimeBlock(request, blockId);
     }
 
-    // GET /api/bookings/config - Booking schedule settings (admin)
+    // GET /api/bookings/config - Booking schedule settings (admin only)
     if (path === "/api/bookings/config" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       return await getBookingConfig();
     }
 
-    // PATCH /api/bookings/config - Update booking schedule settings (admin)
+    // PATCH /api/bookings/config - Update booking schedule settings (admin only)
     if (path === "/api/bookings/config" && request.method === "PATCH") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response) return gate;
       return await updateBookingConfig(request);
     }
 
@@ -1778,10 +1799,9 @@ async function createTimeBlock(request: Request) {
  */
 async function deleteTimeBlock(request: Request, blockId: number) {
   try {
-    const admin = await verifyAdminSession(getRequestSessionToken(request));
-    if (!admin) {
-      return jsonResponse({ error: "Admin authentication required" }, 401);
-    }
+    const gate = await adminGate(request);
+    if (gate instanceof Response) return gate;
+    const admin = gate;
 
     const existing = await client.execute({
       sql: "SELECT reason FROM booking_blocks WHERE id = ?",

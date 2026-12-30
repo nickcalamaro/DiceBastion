@@ -4828,6 +4828,10 @@ async function verifyAdminSession(token) {
 function isSuperAdmin(user) {
   return user.id === SUPER_ADMIN_USER_ID || user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 }
+async function adminGate(request) {
+  const admin = await verifyAdminSession(getRequestSessionToken(request));
+  return admin ?? jsonResponse({ error: "Admin authentication required" }, 401);
+}
 function validateBookingAdvance(params) {
   const { dateStr: todayStr, minutesSinceMidnight } = getGibraltarNow();
   if (params.bookingDate < todayStr) {
@@ -5178,18 +5182,30 @@ BunnySDK.net.http.serve(async (request) => {
       return await getUserBookings(email);
     }
     if (path === "/api/bookings/all" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       return await getAllBookings();
     }
     if (path === "/api/bookings/recent" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       const url2 = new URL(request.url);
       const days = Math.min(Math.max(parseInt(url2.searchParams.get("days") || "30", 10) || 30, 1), 90);
       const limit = Math.min(Math.max(parseInt(url2.searchParams.get("limit") || "100", 10) || 100, 1), 200);
       return await getRecentBookings(days, limit);
     }
     if (path === "/api/bookings/blocks" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       return await getBlockedTimes();
     }
     if (path === "/api/bookings/blocks" && request.method === "POST") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       return await createTimeBlock(request);
     }
     if (path.match(/^\/api\/bookings\/blocks\/\d+$/) && request.method === "DELETE") {
@@ -5197,9 +5213,15 @@ BunnySDK.net.http.serve(async (request) => {
       return await deleteTimeBlock(request, blockId);
     }
     if (path === "/api/bookings/config" && request.method === "GET") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       return await getBookingConfig();
     }
     if (path === "/api/bookings/config" && request.method === "PATCH") {
+      const gate = await adminGate(request);
+      if (gate instanceof Response)
+        return gate;
       return await updateBookingConfig(request);
     }
     return jsonResponse({ error: "Not found" }, 404);
@@ -5980,10 +6002,10 @@ async function createTimeBlock(request) {
 }
 async function deleteTimeBlock(request, blockId) {
   try {
-    const admin = await verifyAdminSession(getRequestSessionToken(request));
-    if (!admin) {
-      return jsonResponse({ error: "Admin authentication required" }, 401);
-    }
+    const gate = await adminGate(request);
+    if (gate instanceof Response)
+      return gate;
+    const admin = gate;
     const existing = await client.execute({
       sql: "SELECT reason FROM booking_blocks WHERE id = ?",
       args: [blockId]

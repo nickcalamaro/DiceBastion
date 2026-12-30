@@ -3293,10 +3293,16 @@ function eventBookingBlockReason(eventId, title) {
   return `Event #${eventId}: ${String(title || 'Event').trim()}`.slice(0, 240);
 }
 
+// Admin calls to the bookings API must carry the session token; the edge
+// script verifies it against the main worker (/admin/verify).
+function bookingsAdminHeaders(extra = {}) {
+  return sessionToken ? { ...extra, 'Authorization': 'Bearer ' + sessionToken } : extra;
+}
+
 async function createBookingTimeBlock(blockData) {
   const response = await fetch(`${BOOKINGS_API}/api/bookings/blocks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: bookingsAdminHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(blockData)
   });
   if (!response.ok) {
@@ -3309,12 +3315,11 @@ async function createBookingTimeBlock(blockData) {
 async function deleteBookingTimeBlock(blockId) {
   // Event sync deletes "Event #..." blocks; the edge script allows any verified
   // admin to delete those, so send the session token for verification.
-  const headers = sessionToken ? { 'Authorization': 'Bearer ' + sessionToken } : {};
-  await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, { method: 'DELETE', headers });
+  await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, { method: 'DELETE', headers: bookingsAdminHeaders() });
 }
 
 async function deleteBookingBlocksForEvent(eventId) {
-  const res = await fetch(`${BOOKINGS_API}/api/bookings/blocks`);
+  const res = await fetch(`${BOOKINGS_API}/api/bookings/blocks`, { headers: bookingsAdminHeaders() });
   if (!res.ok) return;
   const data = await res.json();
   const prefix = `Event #${eventId}:`;
@@ -3323,7 +3328,7 @@ async function deleteBookingBlocksForEvent(eventId) {
 }
 
 async function eventHasTableBookingBlocks(eventId) {
-  const res = await fetch(`${BOOKINGS_API}/api/bookings/blocks`);
+  const res = await fetch(`${BOOKINGS_API}/api/bookings/blocks`, { headers: bookingsAdminHeaders() });
   if (!res.ok) return false;
   const data = await res.json();
   const prefix = `Event #${eventId}:`;
@@ -7144,7 +7149,7 @@ async function loadBookingsSchedule() {
     const [eventsRes, bookingsRes, blocksRes] = await Promise.all([
       fetch(API_BASE + '/events'),
       fetch(`${BOOKINGS_API}/api/bookings/all`, { headers }),
-      fetch(`${BOOKINGS_API}/api/bookings/blocks`)
+      fetch(`${BOOKINGS_API}/api/bookings/blocks`, { headers })
     ]);
     const eventsRaw = eventsRes.ok ? await eventsRes.json() : [];
     const bookingsData = bookingsRes.ok ? await bookingsRes.json() : { bookings: [] };
@@ -7231,7 +7236,7 @@ async function deleteTimeBlock(blockId) {
   try {
     const response = await fetch(`${BOOKINGS_API}/api/bookings/blocks/${blockId}`, {
       method: 'DELETE',
-      headers: { 'Authorization': 'Bearer ' + sessionToken }
+      headers: bookingsAdminHeaders()
     });
 
     if (response.ok) {
@@ -7321,8 +7326,9 @@ async function loadCalendarWeek() {
   
   // Load bookings and blocks for the week
   try {
-    const bookingsResponse = await fetch(`${BOOKINGS_API}/api/bookings/all`);
-    const blocksResponse = await fetch(`${BOOKINGS_API}/api/bookings/blocks`);
+    const headers = bookingsAdminHeaders();
+    const bookingsResponse = await fetch(`${BOOKINGS_API}/api/bookings/all`, { headers });
+    const blocksResponse = await fetch(`${BOOKINGS_API}/api/bookings/blocks`, { headers });
     
     const bookingsData = await bookingsResponse.json();
     const blocksData = await blocksResponse.json();
@@ -7480,7 +7486,7 @@ async function loadBookingScheduleConfig() {
   formEl.style.display = 'none';
 
   try {
-    const response = await fetch(`${BOOKINGS_API}/api/bookings/config`);
+    const response = await fetch(`${BOOKINGS_API}/api/bookings/config`, { headers: bookingsAdminHeaders() });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Failed to load config');
 
@@ -7520,7 +7526,7 @@ async function saveBookingScheduleConfig(event) {
   try {
     const response = await fetch(`${BOOKINGS_API}/api/bookings/config`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: bookingsAdminHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
     const data = await response.json();

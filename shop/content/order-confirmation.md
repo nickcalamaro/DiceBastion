@@ -393,6 +393,7 @@ document.getElementById('order-date').textContent = formatDate(orderData.created
 document.getElementById('order-total').textContent = formatPrice(orderData.total);
 document.getElementById('order-email').textContent = orderData.email;
 document.getElementById('confirmation-success').style.display = 'block';
+renderGoogleCustomerReviewsOptIn(orderData);
 }
 
 function showPending(orderData) {
@@ -427,3 +428,60 @@ document.addEventListener('DOMContentLoaded', function() {
 checkOrderStatus();
 });
 </script>
+
+<!-- BEGIN GCR Opt-in Module Code -->
+<script>
+window.___gcfg = { lang: 'en-GB' };
+window.__gcrSurveyReady = false;
+window.__gcrRendered = false;
+
+window.renderOptIn = function() {
+  window.gapi.load('surveyoptin', function() {
+    window.__gcrSurveyReady = true;
+    renderGoogleCustomerReviewsOptIn();
+  });
+};
+
+// Called from showSuccess() with the confirmed order, and again from
+// renderOptIn() when the Google script finishes loading after that.
+// Renders at most once, and only when both the order and the survey
+// library are ready.
+function renderGoogleCustomerReviewsOptIn(orderData) {
+  if (orderData) {
+    window.__gcrOrder = {
+      order_id: String(orderData.order_number),
+      email: orderData.email,
+      delivery_country: gcrDeliveryCountry(orderData),
+      estimated_delivery_date: gcrEstimatedDeliveryDate(orderData)
+    };
+  }
+  if (!window.__gcrSurveyReady || !window.__gcrOrder || window.__gcrRendered) return;
+  window.__gcrRendered = true;
+  window.gapi.surveyoptin.render({
+    merchant_id: 5933089581,
+    order_id: window.__gcrOrder.order_id,
+    email: window.__gcrOrder.email,
+    delivery_country: window.__gcrOrder.delivery_country,
+    estimated_delivery_date: window.__gcrOrder.estimated_delivery_date,
+    opt_in_style: 'CENTER_DIALOG'
+  });
+}
+
+function gcrDeliveryCountry(orderData) {
+  try {
+    var addr = JSON.parse(orderData.shipping_address || 'null');
+    if (addr && addr.country) return String(addr.country).trim().toUpperCase();
+  } catch (e) {}
+  // Collection orders have no shipping address; pickup is in Gibraltar.
+  return 'GI';
+}
+
+function gcrEstimatedDeliveryDate(orderData) {
+  var d = orderData.created_at ? new Date(orderData.created_at) : new Date();
+  if (isNaN(d.getTime())) d = new Date();
+  d.setUTCDate(d.getUTCDate() + 2);
+  return d.toISOString().slice(0, 10);
+}
+</script>
+<script src="https://apis.google.com/js/platform.js?onload=renderOptIn" async defer></script>
+<!-- END GCR Opt-in Module Code -->
