@@ -907,34 +907,39 @@ function parseCategoryKeywords(raw) {
 
 function productMatchesSearch(product, term) {
   if (!term) return true;
-  const name = String(product.name || '').toLowerCase();
-  if (name.includes(term)) return true;
+  const words = term.split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
 
+  const name = String(product.name || '').toLowerCase();
   const summary = String(product.summary || '').toLowerCase();
-  if (summary.includes(term)) return true;
   const preview = String(product.preview || '').toLowerCase();
-  if (preview.includes(term)) return true;
   const description = String(product.description || '').toLowerCase();
-  if (description.includes(term)) return true;
 
   // Card metadata (set, collector number, rarity, condition, language) from the
   // card_listings join on /api/products?cards=1
-  const cardFields = [product.set_name, product.set_code, product.collector_number, product.rarity, product.condition, product.language];
-  if (cardFields.some((v) => String(v || '').toLowerCase().includes(term))) return true;
+  const cardFields = [product.set_name, product.set_code, product.collector_number, product.rarity, product.condition, product.language]
+    .map((v) => String(v || '').toLowerCase());
 
   const cats = categoryTags(product.category);
-
-  if (cats.some(c => c.toLowerCase().includes(term))) return true;
-
+  const catNames = cats.map((c) => c.toLowerCase());
+  const catKeywords = [];
   for (const cat of cats) {
     const meta = categoryMetaByName.get(categoryKey(cat));
     if (!meta) continue;
-    const keywords = parseCategoryKeywords(meta.keywords);
-    if (keywords.some(kw => kw.startsWith(term) || (term.length >= kw.length && term.startsWith(kw)))) {
-      return true;
-    }
+    catKeywords.push(...parseCategoryKeywords(meta.keywords));
   }
-  return false;
+
+  // Every word must match somewhere (words may match different fields and do
+  // not need to be adjacent); a word missing entirely filters the product out.
+  return words.every((word) =>
+    name.includes(word) ||
+    summary.includes(word) ||
+    preview.includes(word) ||
+    description.includes(word) ||
+    cardFields.some((v) => v.includes(word)) ||
+    catNames.some((c) => c.includes(word)) ||
+    catKeywords.some((kw) => kw.startsWith(word) || (word.length >= kw.length && word.startsWith(kw)))
+  );
 }
 
 function bindCategoryFilter() {

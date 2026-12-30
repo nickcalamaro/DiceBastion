@@ -4760,12 +4760,12 @@ var SITE_NAV = [
   { label: "Admin", href: "/admin/", visibility: 0 }
 ];
 var SITE_NAME = "Gibraltar Dice Bastion";
-var BLOG_SEO_DESCRIPTION = "Nicky and Jen's little corner of the internet for tabletop gaming in Gibraltar \u2014 board game reviews, event recaps, and club news from Dice Bastion.";
+var BLOG_SEO_DESCRIPTION = "Nicky and Caleb's little corner of the internet for tabletop gaming in Gibraltar \u2014 board game reviews, event recaps, and club news from Dice Bastion.";
 function renderBlogIndexIntro(siteUrl) {
   const newsletterUrl = `${siteUrl}/newsletter/`;
   return `
     <div class="blog-seo-intro">
-      <p>Nicky and Jen's little corner of the internet, for all things tabletop happening in Gibraltar. Check back regularly for board game reviews, event recaps and for a behind-the-scenes look at your favourite gaming club!</p>
+      <p>Nicky and Caleb's little corner of the internet, for all things tabletop happening in Gibraltar. Check back regularly for board game reviews, event recaps and for a behind-the-scenes look at your favourite gaming club!</p>
       <p>Want to get the latest updates? Sign up for <a href="${escapeHtml(newsletterUrl)}">our newsletter</a> and hear about all of our events and activies right in your inbox!</p>
     </div>`;
 }
@@ -6769,10 +6769,10 @@ async function migrateBlogPosts() {
     await client.execute(`ALTER TABLE blog_authors ADD COLUMN custom_html TEXT`);
   } catch {
   }
-  const jenKofiHtml = "<script type='text/javascript' src='https://storage.ko-fi.com/cdn/widget/Widget_2.js'><\/script><script type='text/javascript'>kofiwidget2.init('Support me on Ko-fi', '#72a4f2', 'R2W721G7NT');kofiwidget2.draw();<\/script>";
+  const calebKofiHtml = "<script type='text/javascript' src='https://storage.ko-fi.com/cdn/widget/Widget_2.js'><\/script><script type='text/javascript'>kofiwidget2.init('Support me on Ko-fi', '#72a4f2', 'R2W721G7NT');kofiwidget2.draw();<\/script>";
   await client.execute({
-    sql: `UPDATE blog_authors SET custom_html = ? WHERE slug = 'jen' AND (custom_html IS NULL OR TRIM(custom_html) = '')`,
-    args: [jenKofiHtml]
+    sql: `UPDATE blog_authors SET custom_html = ? WHERE slug = 'caleb' AND (custom_html IS NULL OR TRIM(custom_html) = '')`,
+    args: [calebKofiHtml]
   });
   migrated = true;
 }
@@ -6888,6 +6888,11 @@ async function syncPublishedBlogToCdn(options) {
   await purgeBlogPaths(purgePaths);
   return { posts: posts.length };
 }
+var DEFAULT_WORKER_API_URL = "https://dicebastion.com/api";
+function workerApiCandidates() {
+  const configured = (process.env.WORKER_API_URL || "").replace(/\/+$/, "");
+  return [...new Set([configured, DEFAULT_WORKER_API_URL].filter(Boolean))];
+}
 async function requireAdmin(request) {
   const adminKey = request.headers.get("X-Admin-Key");
   if (adminKey && adminKey === process.env.ADMIN_KEY)
@@ -6895,38 +6900,45 @@ async function requireAdmin(request) {
   const sessionToken = request.headers.get("X-Session-Token");
   if (!sessionToken)
     return jsonResponse({ error: "unauthorized" }, 401);
-  const workerUrl = (process.env.WORKER_API_URL || "https://dicebastion-memberships.ncalamaro.workers.dev").replace(/\/+$/, "");
-  try {
-    const res = await fetch(`${workerUrl}/admin/verify`, {
-      headers: { "X-Session-Token": sessionToken }
-    });
-    if (!res.ok)
-      return jsonResponse({ error: "unauthorized" }, 401);
-    return null;
-  } catch (error) {
-    console.error("[Blog] admin verify error:", error);
-    return jsonResponse({ error: "unauthorized" }, 401);
+  for (const workerUrl of workerApiCandidates()) {
+    try {
+      const res = await fetch(`${workerUrl}/admin/verify`, {
+        headers: { "X-Session-Token": sessionToken }
+      });
+      if (res.ok)
+        return null;
+      if (res.status !== 404)
+        return jsonResponse({ error: "unauthorized" }, 401);
+      console.error(`[Blog] admin verify via ${workerUrl} returned 404, trying next base`);
+    } catch (error) {
+      console.error(`[Blog] admin verify via ${workerUrl} error:`, error);
+    }
   }
+  return jsonResponse({ error: "unauthorized" }, 401);
 }
 async function notifyGoogleIndexing(request, slug) {
   const sessionToken = request.headers.get("X-Session-Token");
   if (!sessionToken)
     return;
-  const workerUrl = (process.env.WORKER_API_URL || "https://dicebastion-memberships.ncalamaro.workers.dev").replace(/\/+$/, "");
-  try {
-    await fetch(`${workerUrl}/admin/indexing/notify`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Session-Token": sessionToken
-      },
-      body: JSON.stringify({
-        url: `https://dicebastion.com/posts/${encodeURIComponent(slug)}/`,
-        type: "URL_UPDATED"
-      })
-    });
-  } catch (error) {
-    console.error("[Blog] indexing notify error:", error);
+  for (const workerUrl of workerApiCandidates()) {
+    try {
+      const res = await fetch(`${workerUrl}/admin/indexing/notify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken
+        },
+        body: JSON.stringify({
+          url: `https://dicebastion.com/posts/${encodeURIComponent(slug)}/`,
+          type: "URL_UPDATED"
+        })
+      });
+      if (res.ok)
+        return;
+      console.error(`[Blog] indexing notify via ${workerUrl} failed: HTTP ${res.status}`);
+    } catch (error) {
+      console.error(`[Blog] indexing notify via ${workerUrl} error:`, error);
+    }
   }
 }
 async function listPosts(url) {
