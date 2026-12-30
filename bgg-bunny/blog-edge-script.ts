@@ -230,12 +230,12 @@ async function migrateBlogPosts(): Promise<void> {
   } catch {
     /* column already exists */
   }
-  const jenKofiHtml =
+  const calebKofiHtml =
     "<script type='text/javascript' src='https://storage.ko-fi.com/cdn/widget/Widget_2.js'></script>" +
     "<script type='text/javascript'>kofiwidget2.init('Support me on Ko-fi', '#72a4f2', 'R2W721G7NT');kofiwidget2.draw();</script>";
   await client.execute({
-    sql: `UPDATE blog_authors SET custom_html = ? WHERE slug = 'jen' AND (custom_html IS NULL OR TRIM(custom_html) = '')`,
-    args: [jenKofiHtml],
+    sql: `UPDATE blog_authors SET custom_html = ? WHERE slug = 'caleb' AND (custom_html IS NULL OR TRIM(custom_html) = '')`,
+    args: [calebKofiHtml],
   });
   migrated = true;
 }

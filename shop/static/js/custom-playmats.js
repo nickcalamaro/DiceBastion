@@ -50,7 +50,7 @@
     lightbox.innerHTML =
       '<div class="playmat-lightbox-inner">' +
         '<button type="button" class="playmat-lightbox-close" aria-label="Close preview">&times;</button>' +
-        '<img src="" alt="Custom playmat by Jen">' +
+        '<img src="" alt="Custom playmat by Caleb">' +
       '</div>';
     document.body.appendChild(lightbox);
 
@@ -59,7 +59,7 @@
 
     function openLightbox(src, alt) {
       lightboxImg.src = src;
-      lightboxImg.alt = alt || 'Custom playmat by Jen';
+      lightboxImg.alt = alt || 'Custom playmat by Caleb';
       lightbox.classList.add('is-open');
       document.body.style.overflow = 'hidden';
       closeBtn.focus();

@@ -54,7 +54,7 @@ Members receive exclusive benefits, including local discounts and free access to
 
 <h3>Dice Bastion</h3>
 
-<p>Founded in 2025 by Jen Luttig and Nicky Calamaro, Dice Bastion is a tabletop gaming brand that supports and grows the hobby on the Rock through regular TCG tournaments, Board Game Nights, RPG events, and charity drives. They run a tabletop gaming blog and partner with other hobby groups in Gibraltar and Spain to keep growing the hobby.</p>
+<p>Founded in 2025 by Caleb Blue and Nicky Calamaro, Dice Bastion is a tabletop gaming brand that supports and grows the hobby on the Rock through regular TCG tournaments, Board Game Nights, RPG events, and charity drives. They run a tabletop gaming blog and partner with other hobby groups in Gibraltar and Spain to keep growing the hobby.</p>
 
 <p>Dice Bastion are currently sponsoring and hosting the bookings website for events, tables, and memberships for the GWC.</p>
 

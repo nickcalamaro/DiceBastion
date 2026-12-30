@@ -1,6 +1,6 @@
 ---
-title: "Custom playmats by Jen"
-description: "Commission a custom playmat designed by Jen. About two weeks turnaround with two rounds of feedback."
+title: "Custom playmats by Caleb"
+description: "Commission a custom playmat designed by Caleb. About two weeks turnaround with two rounds of feedback."
 ---
 
 <link rel="stylesheet" href="/css/forms.css?v=playmat-mobile-1">
@@ -8,9 +8,9 @@ description: "Commission a custom playmat designed by Jen. About two weeks turna
 <section id="custom-playmats" class="playmat-section playmat-section--page" aria-labelledby="playmat-heading">
 <div class="playmat-intro">
 <h1 id="playmat-heading" class="playmat-page-title playmat-page-title--banner">
-<img src="/img/playmats/banner.png" alt="Custom playmats by Jen" width="1600" height="520" class="playmat-banner" decoding="async" fetchpriority="high">
+<img src="/img/playmats/banner.png" alt="Custom playmats by Caleb" width="1600" height="520" class="playmat-banner" decoding="async" fetchpriority="high">
 </h1>
-<p class="playmat-intro-lead">Our very own Jen designs and puts together custom playmats for all kinds of card games. These mats are perfect for showing off your favourite characters when playing your favourite game, or even for use as a deskmat or decoration. Share what you have in mind and they will work with you from the to design your perfect playmat that you can collect right from the club!</p>
+<p class="playmat-intro-lead">Our very own Caleb designs and puts together custom playmats for all kinds of card games. These mats are perfect for showing off your favourite characters when playing your favourite game, or even for use as a deskmat or decoration. Share what you have in mind and they will work with you from the to design your perfect playmat that you can collect right from the club!</p>
 </div>
 <div class="playmat-process">
 <h2>How a commission works</h2>
@@ -114,7 +114,7 @@ description: "Commission a custom playmat designed by Jen. About two weeks turna
 </div>
 <div id="playmat-success-state" class="card" style="display:none;">
 <div class="alert alert-success" style="margin-bottom: 1.25rem;">Thanks. Your request has been sent. We will get back to you at the email address you provided.</div>
-<p style="color: rgb(var(--color-neutral-600)); margin: 0;">If you do not hear from us within a few days, email <a href="mailto:jen@dicebastion.com" class="link" style="color: rgb(var(--color-primary-600));">jen@dicebastion.com</a> with a short note and we will follow up.</p>
+<p style="color: rgb(var(--color-neutral-600)); margin: 0;">If you do not hear from us within a few days, email <a href="mailto:caleb@dicebastion.com" class="link" style="color: rgb(var(--color-primary-600));">caleb@dicebastion.com</a> with a short note and we will follow up.</p>
 </div>
 </div>
 </section>

@@ -13203,7 +13203,7 @@ app.post('/support/contact', async (c) => {
     }
 
     const supportTo = isPlaymatCommission
-      ? (c.env.PLAYMAT_COMMISSION_EMAIL || 'jen@dicebastion.com')
+      ? (c.env.PLAYMAT_COMMISSION_EMAIL || 'caleb@dicebastion.com')
       : (c.env.SUPPORT_CONTACT_EMAIL || 'contact@dicebastion.com')
     const categoryLabels = {
       general: 'General enquiry',

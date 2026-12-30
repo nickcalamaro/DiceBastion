@@ -76,13 +76,13 @@ const SITE_NAV: SiteNavItem[] = [
 
 const SITE_NAME = "Gibraltar Dice Bastion";
 const BLOG_SEO_DESCRIPTION =
-  "Nicky and Jen's little corner of the internet for tabletop gaming in Gibraltar — board game reviews, event recaps, and club news from Dice Bastion.";
+  "Nicky and Caleb's little corner of the internet for tabletop gaming in Gibraltar — board game reviews, event recaps, and club news from Dice Bastion.";
 
 function renderBlogIndexIntro(siteUrl: string): string {
   const newsletterUrl = `${siteUrl}/newsletter/`;
   return `
     <div class="blog-seo-intro">
-      <p>Nicky and Jen's little corner of the internet, for all things tabletop happening in Gibraltar. Check back regularly for board game reviews, event recaps and for a behind-the-scenes look at your favourite gaming club!</p>
+      <p>Nicky and Caleb's little corner of the internet, for all things tabletop happening in Gibraltar. Check back regularly for board game reviews, event recaps and for a behind-the-scenes look at your favourite gaming club!</p>
       <p>Want to get the latest updates? Sign up for <a href="${escapeHtml(newsletterUrl)}">our newsletter</a> and hear about all of our events and activies right in your inbox!</p>
     </div>`;
 }
