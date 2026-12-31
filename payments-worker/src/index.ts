@@ -25,6 +25,13 @@ type Bindings = {
 	SUMUP_REFRESH_TOKEN?: string
 	INTERNAL_SECRET: string
 	CURRENCY?: string
+	// Google Pay (direct integration via SumUp gateway tokenization).
+	// GOOGLE_PAY_ENABLED='true' shows the button on checkout; environment is 'TEST'
+	// until Google approves production access, then 'PRODUCTION' + merchant id.
+	GOOGLE_PAY_ENABLED?: string
+	GOOGLE_PAY_ENVIRONMENT?: string
+	GOOGLE_PAY_MERCHANT_ID?: string
+	GOOGLE_PAY_MERCHANT_NAME?: string
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -379,6 +386,30 @@ app.get('/health', (c) => {
 	return c.json({ status: 'ok', service: 'payments-worker' })
 })
 
+/**
+ * Public payment-method config for the storefront (proxied by the main worker).
+ * GET /internal/payment-config
+ *
+ * gatewayMerchantId is the SumUp merchant code — Google Pay tokens are minted
+ * for this gateway. The SumUp merchant code is not a secret (it is already
+ * checked into wrangler.toml and appears in checkout references).
+ */
+app.get('/internal/payment-config', (c) => {
+	const environment = String(c.env.GOOGLE_PAY_ENVIRONMENT || 'TEST').toUpperCase() === 'PRODUCTION'
+		? 'PRODUCTION'
+		: 'TEST'
+	return c.json({
+		googlePay: {
+			enabled: String(c.env.GOOGLE_PAY_ENABLED || '').toLowerCase() === 'true',
+			environment,
+			merchantId: c.env.GOOGLE_PAY_MERCHANT_ID || '',
+			merchantName: c.env.GOOGLE_PAY_MERCHANT_NAME || 'Dice Bastion',
+			gateway: 'sumup',
+			gatewayMerchantId: c.env.SUMUP_MERCHANT_CODE
+		}
+	})
+})
+
 // ==================== INTERNAL API ENDPOINTS ====================
 
 /**
@@ -573,6 +604,111 @@ app.get('/internal/payment/:checkoutId', async (c) => {
 	} catch (error: any) {
 		console.error('Fetch payment error:', error)
 		return c.json({ error: error.message || 'Failed to fetch payment' }, 500)
+	}
+})
+
+/**
+ * Process a SumUp checkout with a Google Pay PaymentData response.
+ * POST /internal/checkout/:checkoutId/google-pay
+ *
+ * Body: { paymentData, amount, currency }
+ * paymentData is the resolved value of PaymentsClient.loadPaymentData() from the
+ * browser; SumUp decrypts the gateway token (gateway 'sumup') and charges the
+ * checkout. See https://developer.sumup.com/online-payments/apm/google-pay
+ *
+ * Decline responses mirror /internal/charge (402 + decline_reason) so the main
+ * worker can surface the reason to the customer.
+ */
+app.post('/internal/checkout/:checkoutId/google-pay', async (c) => {
+	try {
+		const checkoutId = c.req.param('checkoutId')
+		const body = await c.req.json<{
+			paymentData: any
+			amount: number
+			currency: string
+		}>()
+
+		if (!body.paymentData || typeof body.paymentData !== 'object') {
+			return c.json({ error: 'missing_payment_data' }, 400)
+		}
+		const token = body.paymentData?.paymentMethodData?.tokenizationData?.token
+		if (!token || typeof token !== 'string') {
+			return c.json({ error: 'missing_payment_token' }, 400)
+		}
+
+		const { access_token } = await sumupToken(c.env, 'payments')
+
+		const paymentBody = {
+			payment_type: 'google_pay',
+			amount: Number(body.amount),
+			currency: body.currency,
+			google_pay: body.paymentData
+		}
+
+		const paymentRes = await fetch(`https://api.sumup.com/v0.1/checkouts/${checkoutId}`, {
+			method: 'PUT',
+			headers: {
+				'Authorization': `Bearer ${access_token}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify(paymentBody)
+		})
+
+		const respText = await paymentRes.text()
+		let payment: any = null
+		try { payment = JSON.parse(respText) } catch { /* non-JSON error body */ }
+
+		if (!paymentRes.ok) {
+			console.error('[GooglePay] SumUp process error:', paymentRes.status, respText)
+			return c.json({
+				error: `Google Pay processing failed (${paymentRes.status})`,
+				checkout_id: checkoutId,
+				detail: payment || respText
+			}, 502)
+		}
+
+		const txs = ((payment && payment.transactions) || []) as any[]
+		console.log('[GooglePay] Processed checkout:', {
+			checkoutId,
+			status: payment?.status,
+			txStatuses: txs.map((t: any) => t?.status)
+		})
+
+		if (!isCheckoutPaid(payment)) {
+			const failedDetails = txs.filter((t: any) => t?.status === 'FAILED').map((t: any) => ({
+				id: t.id,
+				status: t.status,
+				transaction_code: t.transaction_code ?? null,
+				result_code: t.result_code ?? t.resultCode ?? null,
+				response_code: t.response_code ?? t.responseCode ?? null,
+				auth_code: t.auth_code ?? t.authCode ?? null,
+				error_code: t.error_code ?? t.errorCode ?? null,
+				error_message: t.error_message ?? t.errorMessage ?? null
+			}))
+			console.error('[GooglePay] NON-PAID full detail:', JSON.stringify({
+				checkoutId,
+				status: payment?.status,
+				status_reason: payment?.status_reason ?? payment?.statusReason ?? null,
+				transactions: txs
+			}))
+			const declineReason = failedDetails
+				.map((d: any) => [d.result_code, d.response_code, d.error_code, d.error_message].filter(Boolean).join(': '))
+				.filter(Boolean)
+				.join('; ')
+			return c.json({
+				error: declineReason || 'Payment not successful',
+				status: payment?.status || 'UNKNOWN',
+				decline_reason: declineReason || null,
+				checkout_id: checkoutId,
+				transaction_codes: txs.map((t: any) => t.transaction_code).filter(Boolean),
+				payment
+			}, 402)
+		}
+
+		return c.json(payment)
+	} catch (error: any) {
+		console.error('Google Pay processing error:', error)
+		return c.json({ error: error.message || 'Google Pay processing failed' }, 500)
 	}
 })
 

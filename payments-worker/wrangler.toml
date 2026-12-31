@@ -18,6 +18,17 @@ CURRENCY = "GBP"
 SUMUP_REGION = "UK"
 SUMUP_MERCHANT_CODE = "MUZHYEAH"
 
+# Google Pay direct integration (button on the shop checkout, tokens minted for
+# the SumUp gateway). Defaults are fail-closed: the button stays hidden until
+# GOOGLE_PAY_ENABLED = "true". Keep TEST while taking the onboarding screenshots
+# Google asks for; after Google approves production access in the Google Pay &
+# Wallet Console, set GOOGLE_PAY_ENVIRONMENT = "PRODUCTION" and paste the
+# merchant id Google issues for the domain into GOOGLE_PAY_MERCHANT_ID.
+# GOOGLE_PAY_ENABLED = "false"
+# GOOGLE_PAY_ENVIRONMENT = "TEST"
+# GOOGLE_PAY_MERCHANT_ID = ""
+# GOOGLE_PAY_MERCHANT_NAME = "Dice Bastion"
+
 # Production secrets (set via: wrangler secret put SECRET_NAME)
 # - SUMUP_CLIENT_ID
 # - SUMUP_CLIENT_SECRET

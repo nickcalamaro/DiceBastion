@@ -115,6 +115,11 @@ Place Order
 <h2>Processing your order...</h2>
 <p>Please wait while we prepare your payment.</p>
 </div>
+<div id="gpay-section" style="display: none; max-width: 500px; margin: 2rem auto 0;">
+<div id="gpay-button-container" style="display: flex; justify-content: center;"></div>
+<p id="gpay-message" style="margin: 0.75rem auto 0; max-width: 500px; font-size: 0.875rem; min-height: 1.2em; text-align: center; color: rgb(var(--color-neutral-600)); line-height: 1.5;"></p>
+</div>
+<div id="gpay-card-divider" style="display: none; max-width: 500px; margin: 1.25rem auto 0; text-align: center; font-size: 0.8125rem; color: rgb(var(--color-neutral-600));">Or pay by card</div>
 <div id="sumup-card" style="max-width: 500px; margin: 2rem auto;"></div>
 <p class="payment-support-note" style="margin:1rem auto 0;max-width:500px;font-size:0.875rem;color:rgb(var(--color-neutral-600));text-align:center;line-height:1.5;">Experiencing issues or have some feedback for us? <a href="/support/" style="color:rgb(var(--color-primary-600));">Please drop us a message.</a></p>
 </div>
@@ -727,6 +732,191 @@ const pc = document.getElementById('promo-code-input');
 if (pc && pc.value.trim()) fetchPromoQuote({ silent: true }).catch(() => {});
 }
 
+// ---- Google Pay (direct integration; tokens minted for the SumUp gateway) ----
+
+function hideGooglePayUI() {
+const section = document.getElementById('gpay-section');
+if (section) section.style.display = 'none';
+const container = document.getElementById('gpay-button-container');
+if (container) container.innerHTML = '';
+const divider = document.getElementById('gpay-card-divider');
+if (divider) divider.style.display = 'none';
+const msg = document.getElementById('gpay-message');
+if (msg) msg.textContent = '';
+}
+
+function loadGooglePaySdk() {
+if (window.google && window.google.payments && window.google.payments.api && window.google.payments.api.PaymentsClient) {
+return Promise.resolve();
+}
+return new Promise((resolve, reject) => {
+const script = document.createElement('script');
+script.src = 'https://pay.google.com/gp/p/js/pay.js';
+script.async = true;
+script.onload = () => resolve();
+script.onerror = () => reject(new Error('Failed to load Google Pay SDK'));
+document.head.appendChild(script);
+});
+}
+
+function gpayAllowedPaymentMethods(gatewayMerchantId) {
+return [{
+type: 'CARD',
+parameters: {
+allowedAuthMethods: ['PAN_ONLY', 'CRYPTOGRAM_3DS'],
+allowedCardNetworks: ['MASTERCARD', 'VISA']
+},
+tokenizationSpecification: {
+type: 'PAYMENT_GATEWAY',
+parameters: {
+gateway: 'sumup',
+gatewayMerchantId: gatewayMerchantId
+}
+}
+}];
+}
+
+function gpayLog(type, order, extra) {
+try {
+if (window.utils && typeof window.utils.logPaymentEvent === 'function') {
+window.utils.logPaymentEvent({
+flow: 'shop',
+type: type,
+orderRef: order && order.orderNumber,
+checkoutId: currentCheckoutId,
+stage: 'gpay',
+message: (extra && extra.message) || null
+});
+}
+} catch (_) {}
+}
+
+async function initGooglePay(order, hooks) {
+hideGooglePayUI();
+if (!(order && order.amountPence > 0)) return;
+
+const section = document.getElementById('gpay-section');
+const divider = document.getElementById('gpay-card-divider');
+const container = document.getElementById('gpay-button-container');
+if (!section || !container) return;
+
+// Config is served by the main worker (proxied from the payments worker).
+// Fail closed: no config / not enabled / no gateway merchant id -> no button.
+const cfgRes = await fetch(`${API_BASE}/payment-config`);
+const cfg = await cfgRes.json().catch(() => ({}));
+const gpay = cfg && cfg.googlePay;
+if (!gpay || !gpay.enabled || !gpay.gatewayMerchantId) return;
+
+await loadGooglePaySdk();
+const paymentsClient = new google.payments.api.PaymentsClient({
+environment: gpay.environment === 'PRODUCTION' ? 'PRODUCTION' : 'TEST'
+});
+
+const allowedPaymentMethods = gpayAllowedPaymentMethods(gpay.gatewayMerchantId);
+const ready = await paymentsClient.isReadyToPay({
+apiVersion: 2,
+apiVersionMinor: 0,
+allowedPaymentMethods: allowedPaymentMethods
+});
+if (!ready || !ready.result) return;
+
+const merchantInfo = { merchantName: gpay.merchantName || 'Dice Bastion' };
+if (gpay.merchantId) merchantInfo.merchantId = gpay.merchantId;
+
+const paymentDataRequest = {
+apiVersion: 2,
+apiVersionMinor: 0,
+merchantInfo: merchantInfo,
+transactionInfo: {
+totalPriceStatus: 'FINAL',
+totalPriceLabel: 'Total',
+totalPrice: (order.amountPence / 100).toFixed(2),
+currencyCode: order.currency || 'GBP',
+countryCode: 'GB'
+},
+allowedPaymentMethods: allowedPaymentMethods
+};
+
+// createButton renders Google's official brand-compliant button; onClick is
+// required (the button lives in a cross-origin iframe, so DOM click listeners
+// on the returned element do not fire).
+const button = paymentsClient.createButton({
+buttonColor: 'black',
+buttonType: 'pay',
+onClick: () => onGooglePayButtonClicked(paymentsClient, paymentDataRequest, order, hooks)
+});
+container.appendChild(button);
+section.style.display = 'block';
+if (divider) divider.style.display = 'block';
+}
+
+async function onGooglePayButtonClicked(paymentsClient, paymentDataRequest, order, hooks) {
+const msg = document.getElementById('gpay-message');
+const setMsg = (text, isError) => {
+if (!msg) return;
+msg.textContent = text || '';
+msg.style.color = isError ? '#b91c1c' : 'rgb(var(--color-neutral-600))';
+};
+
+let paymentData;
+try {
+setMsg('Confirm your payment in the Google Pay window.', false);
+paymentData = await paymentsClient.loadPaymentData(paymentDataRequest);
+} catch (err) {
+// statusCode CANCELED = the customer closed the sheet; not an error.
+if (err && err.statusCode === 'CANCELED') {
+setMsg('', false);
+return;
+}
+console.error('Google Pay loadPaymentData error:', err);
+gpayLog('gpay_sheet_error', order, { message: String((err && err.statusMessage) || (err && err.message) || err) });
+setMsg('Google Pay could not be opened. Please pay by card below.', true);
+return;
+}
+
+gpayLog('gpay_token_received', order);
+setMsg('Processing your payment...', false);
+
+let res, result;
+try {
+res = await fetch(`${API_BASE}/shop/pay-google/${encodeURIComponent(order.orderNumber)}`, {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({ email: order.email, paymentData: paymentData })
+});
+result = await res.json().catch(() => ({}));
+} catch (networkErr) {
+console.error('Google Pay process request failed:', networkErr);
+gpayLog('gpay_process_network_error', order, { message: String(networkErr && networkErr.message || networkErr) });
+if (hooks && typeof hooks.onFailure === 'function') {
+hooks.onFailure('We could not confirm your Google Pay payment. Please try again.');
+}
+return;
+}
+
+if (res.ok && result.success) {
+gpayLog('gpay_success', order);
+if (typeof ShopCartStorage !== 'undefined') ShopCartStorage.clear();
+else localStorage.removeItem('shop_cart');
+window.location.href = `/order-confirmation?order=${encodeURIComponent(order.orderNumber)}&email=${encodeURIComponent(order.email || '')}&status=success`;
+return;
+}
+
+if (result && result.status === 'pending') {
+// SumUp has not settled yet — the confirmation page polls confirm-payment.
+window.location.href = `/order-confirmation?order=${encodeURIComponent(order.orderNumber)}&email=${encodeURIComponent(order.email || '')}`;
+return;
+}
+
+const failMsg = (result && result.message) || 'Google Pay payment failed. Please try again or pay by card.';
+gpayLog('gpay_failed', order, { message: failMsg });
+// The SumUp checkout may now be unpayable — send the customer back to the
+// form so a retry creates a fresh order and checkout (same as card declines).
+if (hooks && typeof hooks.onFailure === 'function') {
+hooks.onFailure(failMsg);
+}
+}
+
 async function handleCheckout(e) {
 e.preventDefault();
 
@@ -794,6 +984,7 @@ country: formData.get('country')
 // Show processing UI
 document.getElementById('checkout-form-container').style.display = 'none';
 document.getElementById('payment-processing').style.display = 'block';
+hideGooglePayUI();
 
 const checkoutHeaders = { 'Content-Type': 'application/json' };
 if (sessionToken) checkoutHeaders['X-Session-Token'] = sessionToken;
@@ -910,6 +1101,21 @@ resetCheckoutForm('Payment cancelled. You can try again when ready.');
 }
 });
 document.querySelector('.processing-card').style.display = 'none';
+
+// Google Pay button (direct integration via SumUp gateway): additive on top of
+// the card widget; any failure here must not break card payment.
+try {
+await initGooglePay({
+orderNumber: currentOrderNumber,
+email: orderData.email || '',
+amountPence: Number(result.card_charged_pence || 0),
+currency: result.currency || 'GBP'
+}, {
+onFailure: (message) => resetCheckoutForm(message)
+});
+} catch (gpayErr) {
+console.error('Google Pay init failed (card payment still available):', gpayErr);
+}
 
 } catch (error) {
 console.error('Checkout error:', error);

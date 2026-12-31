@@ -199,6 +199,31 @@ export async function fetchPayment(env, checkoutId) {
 }
 
 /**
+ * Public payment-method config (Google Pay enablement, environment, gateway
+ * merchant id) via payments worker. Proxied to the storefront by the main worker.
+ */
+export async function getPaymentConfig(env) {
+	return callPaymentsWorker(env, '/internal/payment-config', {
+		method: 'GET'
+	})
+}
+
+/**
+ * Process an existing SumUp checkout with a Google Pay PaymentData response.
+ * Throws a paymentsWorkerError with status 402 on a gateway decline.
+ */
+export async function processGooglePayCheckout(env, checkoutId, paymentData, amount, currency) {
+	return callPaymentsWorker(env, `/internal/checkout/${checkoutId}/google-pay`, {
+		method: 'POST',
+		body: JSON.stringify({
+			paymentData,
+			amount,
+			currency
+		})
+	})
+}
+
+/**
  * Save payment instrument via payments worker
  */
 export async function savePaymentInstrument(db, userId, checkoutId, env) {

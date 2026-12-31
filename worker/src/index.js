@@ -19,6 +19,8 @@ import {
   createCheckout,
   getOrCreateSumUpCustomer,
   fetchPayment,
+  getPaymentConfig,
+  processGooglePayCheckout,
   savePaymentInstrument,
   chargePaymentInstrument,
   verifyWebhook,
@@ -16797,6 +16799,7 @@ app.post('/shop/checkout', async c => {
       success: true,
       order_number: orderNumber,
       checkoutId,
+      currency: currencyResolved,
       discount_pence: discountPence,
       promo_applied: !!promoCodeSnap,
       credit_applied_pence: creditAppliedPence,
@@ -16877,6 +16880,118 @@ app.post('/shop/confirm-payment/:orderNumber', async c => {
     return c.json({ success: true, status: 'completed', order: updatedOrder })
   } catch (e) {
     console.error('[shop/confirm-payment] Error:', e)
+    return c.json({ error: 'internal_error', message: String(e?.message || e) }, 500)
+  }
+})
+
+// ==================== GOOGLE PAY (direct, via SumUp gateway tokenization) ====================
+
+/**
+ * Public payment-method config for the storefront.
+ * GET /payment-config (reached as /api/payment-config)
+ * Fail closed: the storefront hides Google Pay when config is unavailable.
+ */
+app.get('/payment-config', async c => {
+  try {
+    const cfg = await getPaymentConfig(c.env)
+    return c.json(cfg)
+  } catch (e) {
+    console.error('[payment-config] Error:', e)
+    return c.json({ googlePay: { enabled: false } })
+  }
+})
+
+const shopGooglePayRateLimits = new Map()
+
+/**
+ * Process a shop order's SumUp checkout with a Google Pay PaymentData response.
+ * POST /shop/pay-google/:orderNumber (reached as /api/shop/pay-google/:orderNumber)
+ * Body: { email, paymentData }
+ *
+ * The browser mints PaymentData via the Google Pay API (gateway 'sumup'); this
+ * route forwards it to the payments worker, which PUTs it to SumUp's
+ * process-checkout API (payment_type 'google_pay'). Order completion reuses the
+ * existing completePaidShopOrder flow (same as confirm-payment and the webhook).
+ */
+app.post('/shop/pay-google/:orderNumber', async c => {
+  try {
+    const ip = c.req.header('CF-Connecting-IP')
+    if (!checkRateLimit(ip, shopGooglePayRateLimits, 10, 5)) {
+      return c.json({ error: 'rate_limit_exceeded', message: 'Too many payment attempts. Try again shortly.' }, 429)
+    }
+
+    const orderNumber = c.req.param('orderNumber')
+    if (!orderNumber) return c.json({ error: 'missing_order' }, 400)
+
+    const body = await c.req.json().catch(() => ({}))
+    const email = String(body.email || '').trim().toLowerCase()
+    const paymentData = body.paymentData
+    if (!email || !paymentData || typeof paymentData !== 'object') {
+      return c.json({ error: 'missing_required_fields' }, 400)
+    }
+    const token = paymentData?.paymentMethodData?.tokenizationData?.token
+    if (!token || typeof token !== 'string') {
+      return c.json({ error: 'missing_payment_token' }, 400)
+    }
+
+    const orderRow = await c.env.DB.prepare('SELECT * FROM orders WHERE order_number = ?').bind(orderNumber).first()
+    if (!orderRow) return c.json({ error: 'order_not_found' }, 404)
+    if (String(orderRow.email || '').toLowerCase() !== email) {
+      return c.json({ error: 'unauthorized' }, 401)
+    }
+    if (!orderRow.checkout_id) {
+      return c.json({ error: 'no_checkout', message: 'This order has no card payment to complete.' }, 400)
+    }
+    if (String(orderRow.status || '') === 'completed' || ['paid', 'PAID'].includes(String(orderRow.payment_status || '').toUpperCase())) {
+      return c.json({ success: true, status: 'completed', order: orderRow })
+    }
+
+    // Retry-safe: if the checkout already moved to PAID (double-click, or the
+    // webhook beat us to it), complete the order instead of re-processing.
+    try {
+      const existing = await fetchPayment(c.env, orderRow.checkout_id)
+      if (isCheckoutPaid(existing)) {
+        await completePaidShopOrder(c.env.DB, c.env, orderRow, existing.id || existing.payment_id || orderRow.payment_id)
+        const updated = await c.env.DB.prepare('SELECT * FROM orders WHERE order_number = ?').bind(orderNumber).first()
+        return c.json({ success: true, status: 'completed', order: updated })
+      }
+    } catch (err) {
+      console.error('[shop/pay-google] pre-check fetchPayment failed (continuing):', err?.message || err)
+    }
+
+    const amount = Math.max(0, Number(orderRow.card_charged_pence || 0)) / 100
+    const currency = orderRow.currency || 'GBP'
+    if (!(amount > 0)) {
+      return c.json({ error: 'invalid_amount' }, 400)
+    }
+
+    let payment
+    try {
+      payment = await processGooglePayCheckout(c.env, orderRow.checkout_id, paymentData, amount, currency)
+    } catch (err) {
+      // 402 = genuine gateway decline; anything else is a system/transport error.
+      if (err && err.status === 402) {
+        console.error('[shop/pay-google] declined:', orderNumber, err.message)
+        return c.json({
+          success: false,
+          status: 'failed',
+          message: 'Payment was declined. Your card has not been charged.',
+          decline_reason: err.declineDetails?.declineReason || null
+        }, 402)
+      }
+      console.error('[shop/pay-google] processing error:', orderNumber, err)
+      return c.json({ success: false, status: 'error', message: 'Payment could not be processed. Please try again or pay by card.' }, 502)
+    }
+
+    if (!isCheckoutPaid(payment)) {
+      return c.json({ success: false, status: 'pending', message: 'Payment is still processing.' })
+    }
+
+    await completePaidShopOrder(c.env.DB, c.env, orderRow, payment.id || payment.payment_id || orderRow.payment_id)
+    const updatedOrder = await c.env.DB.prepare('SELECT * FROM orders WHERE order_number = ?').bind(orderNumber).first()
+    return c.json({ success: true, status: 'completed', order: updatedOrder })
+  } catch (e) {
+    console.error('[shop/pay-google] Error:', e)
     return c.json({ error: 'internal_error', message: String(e?.message || e) }, 500)
   }
 })
